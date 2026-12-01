@@ -123,22 +123,30 @@ export class DesktopBridge {
         return models;
     }
     async listProjects() {
-        const projects = [];
+        const saved = new Map();
         try {
-            const state = JSON.parse(readFileSync(globalStatePath(), 'utf8'));
-            if (isRecord(state)) {
-                const labels = isRecord(state['electron-workspace-root-labels']) ? state['electron-workspace-root-labels'] : {};
-                for (const root of asArray(state['electron-saved-workspace-roots'])) {
-                    if (typeof root !== 'string')
-                        continue;
-                    const label = asString(labels[root]) ?? root.split('/').filter(Boolean).at(-1) ?? root;
-                    projects.push({ path: root, label, exists: existsSync(root) });
+            let cursor = null;
+            do {
+                const page = await this.reader.request('project/list', { limit: 100, ...(cursor ? { cursor } : {}) });
+                if (!isRecord(page) || !Array.isArray(page.data))
+                    break;
+                for (const project of page.data.filter(isRecord)) {
+                    for (const root of asArray(project.roots).filter(isRecord)) {
+                        const path = asString(root.path);
+                        if (path && !saved.has(path)) {
+                            saved.set(path, asString(project.name) ?? path.split('/').filter(Boolean).at(-1) ?? path);
+                        }
+                    }
                 }
-            }
+                cursor = asString(page.nextCursor);
+            } while (cursor);
         }
         catch (error) {
-            log.debug('could not read desktop project list', { message: errorMessage(error) });
+            log.debug('could not list app-server projects', { message: errorMessage(error) });
         }
+        const projects = saved.size > 0
+            ? [...saved].map(([path, label]) => ({ path, label, exists: existsSync(path) }))
+            : this.readLegacyProjects();
         const recent = new Map();
         const page = await this.listChats({ limit: 100 });
         for (const chat of page.chats) {
@@ -157,6 +165,25 @@ export class DesktopBridge {
                 .sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''))
                 .slice(0, 30),
         };
+    }
+    readLegacyProjects() {
+        const projects = [];
+        try {
+            const state = JSON.parse(readFileSync(globalStatePath(), 'utf8'));
+            if (isRecord(state)) {
+                const labels = isRecord(state['electron-workspace-root-labels']) ? state['electron-workspace-root-labels'] : {};
+                for (const root of asArray(state['electron-saved-workspace-roots'])) {
+                    if (typeof root !== 'string')
+                        continue;
+                    const label = asString(labels[root]) ?? root.split('/').filter(Boolean).at(-1) ?? root;
+                    projects.push({ path: root, label, exists: existsSync(root) });
+                }
+            }
+        }
+        catch (error) {
+            log.debug('could not read desktop project list', { message: errorMessage(error) });
+        }
+        return projects;
     }
     // ------------------------------------------------------------------ reads
     async listChats(params) {

@@ -79,6 +79,28 @@ function queueDrivenApp(reader: FakeAppServer, { picksUp = true } = {}) {
 }
 
 describe('DesktopBridge', () => {
+  it('lists projects from the current app-server registry across pages', async () => {
+    const { bridge, reader } = makeBridge();
+    const folder = mkdtempSync(join(tmpdir(), 'cdm-project-'));
+    vi.spyOn(reader, 'request')
+      .mockResolvedValueOnce({
+        data: [{ name: 'Current project', roots: [{ path: folder }] }],
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        data: [{ name: 'Other project', roots: [{ path: join(folder, 'missing') }] }],
+      })
+      .mockResolvedValueOnce({ data: [] });
+
+    await expect(bridge.listProjects()).resolves.toMatchObject({
+      projects: [
+        { label: 'Current project', path: folder, exists: true },
+        { label: 'Other project', path: join(folder, 'missing'), exists: false },
+      ],
+    });
+    expect(reader.request).toHaveBeenNthCalledWith(2, 'project/list', { limit: 100, cursor: 'page-2' });
+  });
+
   it('does not let a caller loosen sandbox or approval settings forced by the operator', async () => {
     const { bridge, runner } = makeBridge({ sandbox: 'read-only', approvalPolicy: 'on-request' });
     const project = mkdtempSync(join(tmpdir(), 'cdm-project-'));
