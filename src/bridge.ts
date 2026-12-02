@@ -52,6 +52,12 @@ export interface BridgeOptions {
   approvalPolicy?: ApprovalPolicy;
   /** How long to wait for the app to pick up a queued message. Default 30 seconds. */
   appPickupTimeoutMs?: number;
+  /**
+   * The runner is the app-server daemon that Codex apps connected over SSH use.
+   * Every chat then runs in that daemon, so those apps show it live and can type
+   * in it; the desktop app on this Mac never takes it over.
+   */
+  daemon?: boolean;
 }
 
 interface TrackedTurn {
@@ -458,7 +464,7 @@ export class DesktopBridge {
   // --------------------------------------------------------------- controls
 
   async createChat(params: CreateChatParams): Promise<{ chatId: string; turnId: string | null; turnStarted: boolean; deliveredVia: 'app' | 'bridge'; cwd: string; model: string | null; reasoningEffort: string | null; speed: string | null; queuedMessageId?: string; note?: string }> {
-    const inApp = params.execution !== 'background';
+    const inApp = params.execution !== 'background' && !this.options.daemon;
     const sandbox = this.forcedSetting('sandbox', params.sandbox);
     const approvalPolicy = this.forcedSetting('approvalPolicy', params.approvalPolicy);
     if (inApp && (sandbox || approvalPolicy)) {
@@ -660,6 +666,7 @@ export class DesktopBridge {
     if (tracked?.status === 'inProgress') {
       return this.handleBusyBridgeChat(params, tracked, whenBusy);
     }
+    if (this.options.daemon) return this.sendThroughRunner(params);
 
     let live: LiveChatState | null;
     try {
@@ -714,6 +721,11 @@ export class DesktopBridge {
       return { chatId: params.chatId, deliveredVia: 'app', action: 'started', turnId: null };
     }
 
+    return this.sendThroughRunner(params);
+  }
+
+  /** Resumes the chat in the runner and starts the turn there. */
+  private async sendThroughRunner(params: SendMessageParams): Promise<SendResult> {
     const meta = await this.threadMeta(params.chatId);
     if (!meta) throw new BridgeError(`Chat ${params.chatId} was not found.`);
     const turn = await this.resolveTurnOptions(params, meta.model);

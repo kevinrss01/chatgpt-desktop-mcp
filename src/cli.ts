@@ -74,13 +74,15 @@ Service install options (saved; running install again reuses them, and options y
   --keep-awake <mode>       ac: no idle sleep on AC power (default) | always: also on battery | off
   --open-app, --no-open-app Open the ChatGPT app at login (default: on)
   --reset                   Ignore the saved settings and start from the defaults
-  --sandbox, --approval-policy, --workspace-root, --codex-bin, and --allow-origin are passed to the background server.
+  --sandbox, --approval-policy, --workspace-root, --codex-bin, --daemon, and --allow-origin are passed to the background server.
 
 Shared options:
   --codex-bin <path>        Codex binary (default: the one bundled with ChatGPT.app)
   --workspace-root <dir>    Parent folder for new chats without a project (default ~/Documents/Codex)
   --sandbox <mode>          Force read-only | workspace-write | danger-full-access for chats run by the bridge
   --approval-policy <mode>  Force untrusted | on-request | never for chats run by the bridge
+  --daemon                  Run chats in the Codex app-server daemon, for a Mac you use from another Mac over SSH.
+                            Those Codex apps show the chats live; the ChatGPT app on this Mac does not take them.
   --verbose                 Debug logging
 `;
 
@@ -138,6 +140,7 @@ function describeSettings(settings: ServiceSettings): string[] {
   if (settings.serve.approvalPolicy) serve.push(`--approval-policy ${settings.serve.approvalPolicy}`);
   if (settings.serve.workspaceRoot) serve.push(`--workspace-root ${settings.serve.workspaceRoot}`);
   if (settings.serve.codexBin) serve.push(`--codex-bin ${settings.serve.codexBin}`);
+  if (settings.serve.daemon) serve.push('--daemon');
   for (const origin of settings.serve.allowOrigins ?? []) serve.push(`--allow-origin ${origin}`);
   return [
     `Public URL:   ${exposure}`,
@@ -417,6 +420,7 @@ async function main(): Promise<void> {
       quiet: { type: 'boolean', default: false },
       'allow-origin': { type: 'string', multiple: true },
       'codex-bin': { type: 'string' },
+      daemon: { type: 'boolean', default: false },
       'workspace-root': { type: 'string' },
       sandbox: { type: 'string' },
       'approval-policy': { type: 'string' },
@@ -453,6 +457,7 @@ async function main(): Promise<void> {
     workspaceRoot: values['workspace-root'],
     sandbox: values.sandbox as SandboxMode | undefined,
     approvalPolicy: values['approval-policy'] as ApprovalPolicy | undefined,
+    daemon: values.daemon,
   };
   const tokens = new TokenStore(configDir());
 
@@ -493,6 +498,7 @@ async function main(): Promise<void> {
         approvalPolicy: values['approval-policy'],
         workspaceRoot: values['workspace-root'] ? resolve(values['workspace-root']) : undefined,
         codexBin: codexBin && codexBin.includes('/') ? resolve(codexBin) : codexBin,
+        daemon: values.daemon,
         allowOrigins: values['allow-origin'],
       };
       await serviceCommand(subcommand, values, serve, tokens);

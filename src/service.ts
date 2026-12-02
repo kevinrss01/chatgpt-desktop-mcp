@@ -27,6 +27,7 @@ export interface ServeSettings {
   approvalPolicy?: string;
   workspaceRoot?: string;
   codexBin?: string;
+  daemon?: boolean;
   allowOrigins?: string[];
 }
 
@@ -162,6 +163,7 @@ function cleanServeSettings(value: ServeSettings | undefined): ServeSettings {
   if (value.approvalPolicy) result.approvalPolicy = value.approvalPolicy;
   if (value.workspaceRoot) result.workspaceRoot = value.workspaceRoot;
   if (value.codexBin) result.codexBin = value.codexBin;
+  if (value.daemon) result.daemon = true;
   if (value.allowOrigins && value.allowOrigins.length > 0) result.allowOrigins = [...value.allowOrigins];
   return result;
 }
@@ -240,6 +242,7 @@ export function serveArguments(settings: ServiceSettings): string[] {
   if (serve.approvalPolicy) args.push('--approval-policy', serve.approvalPolicy);
   if (serve.workspaceRoot) args.push('--workspace-root', serve.workspaceRoot);
   if (serve.codexBin) args.push('--codex-bin', serve.codexBin);
+  if (serve.daemon) args.push('--daemon');
   for (const origin of serve.allowOrigins ?? []) args.push('--allow-origin', origin);
   return args;
 }
@@ -344,6 +347,7 @@ function parseServeSettings(value: unknown): ServeSettings {
     approvalPolicy: typeof value.approvalPolicy === 'string' ? value.approvalPolicy : undefined,
     workspaceRoot: typeof value.workspaceRoot === 'string' ? value.workspaceRoot : undefined,
     codexBin: typeof value.codexBin === 'string' ? value.codexBin : undefined,
+    daemon: value.daemon === true,
     allowOrigins: Array.isArray(value.allowOrigins) ? value.allowOrigins.filter((origin): origin is string => typeof origin === 'string') : undefined,
   });
 }

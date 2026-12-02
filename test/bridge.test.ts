@@ -142,6 +142,24 @@ describe('DesktopBridge', () => {
     expect(methods).not.toContain('turn/start');
   });
 
+  it('runs new chats and follow-ups in the daemon without handing them to the desktop app', async () => {
+    const desktop = { liveState: vi.fn(async () => ({ state: null, uncertain: false })), wakeChat: vi.fn(async () => {}) };
+    const { bridge, runner, reader } = makeBridge({ daemon: true }, desktop as unknown as DesktopApp);
+
+    const created = await bridge.createChat({ prompt: 'Test' });
+    const sent = await bridge.sendMessage({ chatId: 'chat-2', message: 'Follow-up' });
+
+    expect(created).toMatchObject({ chatId: 'chat-1', deliveredVia: 'bridge', turnStarted: true });
+    expect(sent).toMatchObject({ chatId: 'chat-2', deliveredVia: 'bridge', action: 'started' });
+    const methods = runner.calls.map((call) => call.method);
+    expect(methods).toEqual(expect.arrayContaining(['thread/start', 'thread/resume']));
+    expect(methods.filter((method) => method === 'turn/start')).toHaveLength(2);
+    expect(methods).not.toContain('thread/unsubscribe');
+    expect(reader.calls.some((call) => call.method === 'thread/queue/add')).toBe(false);
+    expect(desktop.wakeChat).not.toHaveBeenCalled();
+    expect(desktop.liveState).not.toHaveBeenCalled();
+  });
+
   it('keeps the engine default effort when the caller does not choose one', async () => {
     const reader = new FakeAppServer();
     const { bridge, runner } = makeBridge({}, queueDrivenApp(reader) as unknown as DesktopApp, reader);
