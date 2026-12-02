@@ -37,6 +37,10 @@ export function ipcSocketPath() {
     const fallback = join(tmpdir(), 'codex-ipc', uid == null ? 'ipc.sock' : `ipc-${uid}.sock`);
     return existsSync(fallback) ? fallback : primary;
 }
+/** Control socket of the `codex app-server` daemon that Codex apps connected over SSH use. */
+export function appServerDaemonSocketPath() {
+    return join(codexHome(), 'app-server-control', 'app-server-control.sock');
+}
 export function globalStatePath() {
     return join(codexHome(), '.codex-global-state.json');
 }

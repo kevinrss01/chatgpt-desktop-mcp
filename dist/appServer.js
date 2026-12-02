@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
+import WebSocket from 'ws';
 import { log } from './log.js';
 import { isRecord } from './util.js';
 export class AppServerError extends Error {
@@ -41,13 +42,13 @@ function childEnvironment() {
     return env;
 }
 /**
- * JSON-RPC client for `codex app-server` over stdio. The process shares
- * ~/.codex with the desktop app, so it sees the same chats, projects, config,
- * and sign-in.
+ * JSON-RPC client for `codex app-server`, over the stdio of a child process or
+ * the WebSocket control socket of a running daemon. Both share ~/.codex with the
+ * desktop app, so they see the same chats, projects, config, and sign-in.
  */
 export class AppServerClient extends EventEmitter {
     options;
-    child = null;
+    connection = null;
     starting = null;
     ready = false;
     nextId = 1;
@@ -62,10 +63,10 @@ export class AppServerClient extends EventEmitter {
         return this.options.binary;
     }
     async ensureStarted() {
-        if (this.ready && this.child)
+        if (this.ready && this.connection)
             return;
         if (!this.starting) {
-            this.starting = this.spawnAndInitialize().finally(() => {
+            this.starting = this.connectAndInitialize().finally(() => {
                 this.starting = null;
             });
         }
@@ -85,8 +86,8 @@ export class AppServerClient extends EventEmitter {
         return [...this.stderrTail];
     }
     stop() {
-        const child = this.child;
-        this.child = null;
+        const connection = this.connection;
+        this.connection = null;
         this.ready = false;
         const stopped = new AppServerError(-32000, 'codex app-server was stopped');
         for (const pending of this.pending.values()) {
@@ -94,32 +95,15 @@ export class AppServerClient extends EventEmitter {
             pending.reject(stopped);
         }
         this.pending.clear();
-        child?.kill('SIGTERM');
+        connection?.close();
     }
     isRunning() {
-        return this.child !== null;
+        return this.connection !== null;
     }
-    async spawnAndInitialize() {
-        log.debug('starting codex app-server', { binary: this.options.binary });
-        const child = spawn(this.options.binary, ['app-server'], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: childEnvironment(),
-        });
-        this.child = child;
+    async connectAndInitialize() {
+        const connection = this.options.socketPath ? await this.connectToDaemon(this.options.socketPath) : this.spawnChild();
+        this.connection = connection;
         this.ready = false;
-        child.on('error', (error) => this.handleExit(child, error));
-        child.on('exit', (code, signal) => this.handleExit(child, new Error(`codex app-server exited (${code ?? signal ?? 'unknown'})`)));
-        child.stdin.on('error', (error) => log.debug('app-server stdin error', { message: error.message }));
-        // Ignore output from a child that has been replaced, so stale events never reach the bridge.
-        readline.createInterface({ input: child.stdout }).on('line', (line) => {
-            if (this.child === child)
-                this.handleLine(line);
-        });
-        readline.createInterface({ input: child.stderr }).on('line', (line) => {
-            this.stderrTail.push(line);
-            if (this.stderrTail.length > 40)
-                this.stderrTail.shift();
-        });
         let result;
         try {
             result = await this.rawRequest('initialize', {
@@ -128,10 +112,10 @@ export class AppServerClient extends EventEmitter {
             }, 30_000);
         }
         catch (error) {
-            // Do not leave a half-started child behind; the next request spawns a fresh one.
-            if (this.child === child)
-                this.child = null;
-            child.kill('SIGTERM');
+            // Do not leave a half-started connection behind; the next request opens a fresh one.
+            if (this.connection === connection)
+                this.connection = null;
+            connection.close();
             throw error;
         }
         if (isRecord(result)) {
@@ -144,9 +128,61 @@ export class AppServerClient extends EventEmitter {
         this.ready = true;
         log.debug('codex app-server ready');
     }
+    spawnChild() {
+        log.debug('starting codex app-server', { binary: this.options.binary });
+        const child = spawn(this.options.binary, ['app-server'], {
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: childEnvironment(),
+        });
+        const connection = {
+            send: (message) => {
+                if (!child.stdin.destroyed)
+                    child.stdin.write(`${message}\n`);
+            },
+            close: () => child.kill('SIGTERM'),
+        };
+        child.on('error', (error) => this.handleExit(connection, error));
+        child.on('exit', (code, signal) => this.handleExit(connection, new Error(`codex app-server exited (${code ?? signal ?? 'unknown'})`)));
+        child.stdin.on('error', (error) => log.debug('app-server stdin error', { message: error.message }));
+        // Ignore output from a child that has been replaced, so stale events never reach the bridge.
+        readline.createInterface({ input: child.stdout }).on('line', (line) => {
+            if (this.connection === connection)
+                this.handleLine(line);
+        });
+        readline.createInterface({ input: child.stderr }).on('line', (line) => {
+            this.stderrTail.push(line);
+            if (this.stderrTail.length > 40)
+                this.stderrTail.shift();
+        });
+        return connection;
+    }
+    /** The daemon's control socket speaks WebSocket, one JSON-RPC message per frame. */
+    connectToDaemon(socketPath) {
+        log.debug('connecting to the codex app-server daemon', { socketPath });
+        const socket = new WebSocket(`ws+unix://${socketPath}:/`);
+        const connection = {
+            send: (message) => {
+                if (socket.readyState === WebSocket.OPEN)
+                    socket.send(message);
+            },
+            close: () => socket.close(),
+        };
+        socket.on('message', (data) => {
+            if (this.connection === connection)
+                this.handleLine(data.toString());
+        });
+        socket.on('close', (code) => this.handleExit(connection, new Error(`codex app-server daemon connection closed (${code})`)));
+        return new Promise((resolve, reject) => {
+            socket.once('open', () => resolve(connection));
+            // A later error is followed by a close event, which handleExit reports; rejecting again is a no-op.
+            socket.on('error', (error) => {
+                log.debug('app-server daemon socket error', { message: error.message });
+                reject(new AppServerError(-32000, `Could not connect to the codex app-server daemon at ${socketPath}: ${error.message}`));
+            });
+        });
+    }
     rawRequest(method, params, timeoutMs = this.options.requestTimeoutMs ?? 60_000) {
-        const child = this.child;
-        if (!child)
+        if (!this.connection)
             return Promise.reject(new AppServerError(-32000, 'codex app-server is not running'));
         const id = this.nextId++;
         return new Promise((resolve, reject) => {
@@ -159,10 +195,7 @@ export class AppServerClient extends EventEmitter {
         });
     }
     write(message) {
-        const child = this.child;
-        if (!child || child.stdin.destroyed)
-            return;
-        child.stdin.write(`${JSON.stringify(message)}\n`);
+        this.connection?.send(JSON.stringify(message));
     }
     handleLine(line) {
         if (!line.trim())
@@ -204,11 +237,11 @@ export class AppServerClient extends EventEmitter {
             this.emit('notification', { method, params: message.params });
         }
     }
-    handleExit(child, error) {
-        // A child replaced or stopped on purpose (stop() clears this.child first) needs no handling.
-        if (this.child !== child)
+    handleExit(connection, error) {
+        // A connection replaced or stopped on purpose (stop() clears this.connection first) needs no handling.
+        if (this.connection !== connection)
             return;
-        this.child = null;
+        this.connection = null;
         this.ready = false;
         const detail = this.stderrTail.at(-1);
         const failure = new AppServerError(-32000, detail ? `${error.message}: ${detail}` : error.message);

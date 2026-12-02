@@ -3,7 +3,7 @@ import { AppServerClient } from './appServer.js';
 import { DesktopBridge, type ApprovalPolicy, type SandboxMode } from './bridge.js';
 import { DesktopApp } from './desktop.js';
 import { DesktopIpcClient } from './ipc.js';
-import { defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
+import { appServerDaemonSocketPath, defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
 
 export function packageVersion(): string {
   try {
@@ -19,6 +19,8 @@ export interface RuntimeOptions {
   workspaceRoot?: string;
   sandbox?: SandboxMode;
   approvalPolicy?: ApprovalPolicy;
+  /** Run chats in the app-server daemon instead of handing them to the desktop app on this Mac. */
+  daemon?: boolean;
 }
 
 export interface Runtime {
@@ -34,12 +36,17 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
   const version = packageVersion();
   const binary = resolveCodexBinary(options.codexBinary);
   const reader = new AppServerClient({ binary: binary.path, clientVersion: version });
-  const runner = new AppServerClient({ binary: binary.path, clientVersion: version });
+  const runner = new AppServerClient({
+    binary: binary.path,
+    clientVersion: version,
+    socketPath: options.daemon ? appServerDaemonSocketPath() : undefined,
+  });
   const ipc = new DesktopIpcClient();
   const bridge = new DesktopBridge(reader, runner, new DesktopApp(ipc), {
     workspaceRoot: options.workspaceRoot ?? defaultWorkspaceRoot(),
     sandbox: options.sandbox,
     approvalPolicy: options.approvalPolicy,
+    daemon: options.daemon,
   });
   return {
     bridge,

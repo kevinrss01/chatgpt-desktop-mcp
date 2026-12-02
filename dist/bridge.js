@@ -334,7 +334,7 @@ export class DesktopBridge {
     }
     // --------------------------------------------------------------- controls
     async createChat(params) {
-        const inApp = params.execution !== 'background';
+        const inApp = params.execution !== 'background' && !this.options.daemon;
         const sandbox = this.forcedSetting('sandbox', params.sandbox);
         const approvalPolicy = this.forcedSetting('approvalPolicy', params.approvalPolicy);
         if (inApp && (sandbox || approvalPolicy)) {
@@ -540,6 +540,8 @@ export class DesktopBridge {
         if (tracked?.status === 'inProgress') {
             return this.handleBusyBridgeChat(params, tracked, whenBusy);
         }
+        if (this.options.daemon)
+            return this.sendThroughRunner(params);
         let live;
         try {
             live = (await this.desktop.liveState(params.chatId, 'definitive')).state;
@@ -588,6 +590,10 @@ export class DesktopBridge {
             await startInApp();
             return { chatId: params.chatId, deliveredVia: 'app', action: 'started', turnId: null };
         }
+        return this.sendThroughRunner(params);
+    }
+    /** Resumes the chat in the runner and starts the turn there. */
+    async sendThroughRunner(params) {
         const meta = await this.threadMeta(params.chatId);
         if (!meta)
             throw new BridgeError(`Chat ${params.chatId} was not found.`);

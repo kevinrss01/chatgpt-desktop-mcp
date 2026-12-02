@@ -3,7 +3,7 @@ import { AppServerClient } from './appServer.js';
 import { DesktopBridge } from './bridge.js';
 import { DesktopApp } from './desktop.js';
 import { DesktopIpcClient } from './ipc.js';
-import { defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
+import { appServerDaemonSocketPath, defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
 export function packageVersion() {
     try {
         const raw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -17,12 +17,17 @@ export function createRuntime(options = {}) {
     const version = packageVersion();
     const binary = resolveCodexBinary(options.codexBinary);
     const reader = new AppServerClient({ binary: binary.path, clientVersion: version });
-    const runner = new AppServerClient({ binary: binary.path, clientVersion: version });
+    const runner = new AppServerClient({
+        binary: binary.path,
+        clientVersion: version,
+        socketPath: options.daemon ? appServerDaemonSocketPath() : undefined,
+    });
     const ipc = new DesktopIpcClient();
     const bridge = new DesktopBridge(reader, runner, new DesktopApp(ipc), {
         workspaceRoot: options.workspaceRoot ?? defaultWorkspaceRoot(),
         sandbox: options.sandbox,
         approvalPolicy: options.approvalPolicy,
+        daemon: options.daemon,
     });
     return {
         bridge,
