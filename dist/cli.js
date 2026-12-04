@@ -72,6 +72,10 @@ function fail(message) {
     process.stderr.write(`${message}\n`);
     process.exit(1);
 }
+/** Machine that create_chat, list_projects, and list_models use when the caller omits one (CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE, for example "auto"). */
+function newChatMachine() {
+    return process.env.CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE?.trim().toLowerCase() || undefined;
+}
 function parsePort(value) {
     const port = Number(value);
     if (!Number.isInteger(port) || port < 0 || port > 65535)
@@ -499,7 +503,7 @@ async function main() {
         case 'stdio': {
             const runtime = createRuntime(runtimeOptions);
             const router = new MachineRouter(new MachineStore(configDir()), { version: runtime.version, liveAppControl: () => runtime.ipc.isAvailable() });
-            const server = createMcpServer(runtime.bridge, values['read-only'] ? 'read' : 'control', runtime.version, router);
+            const server = createMcpServer(runtime.bridge, values['read-only'] ? 'read' : 'control', runtime.version, router, newChatMachine());
             const shutdown = () => {
                 router.close();
                 runtime.shutdown();
@@ -530,7 +534,7 @@ async function main() {
                 port,
                 tokens,
                 allowedOrigins: values['allow-origin'] ?? [],
-                createServer: (scope) => createMcpServer(runtime.bridge, scope, runtime.version, router),
+                createServer: (scope) => createMcpServer(runtime.bridge, scope, runtime.version, router, newChatMachine()),
             });
             log.info(`MCP endpoint: ${http.url}`);
             const machines = router.store.list();

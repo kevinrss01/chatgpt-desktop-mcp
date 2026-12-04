@@ -34,6 +34,12 @@ const RUNNER_IDLE_STOP_MS = 2_000;
 const UNCONFIRMED_TURN_TIMEOUT_MS = 120_000;
 /** How long to wait for the app to pick up a queued message; it may need to launch first. */
 const APP_PICKUP_TIMEOUT_MS = 30_000;
+/** Daemon mode: how often a busy chat is checked while messages wait for its turn to end. */
+const DAEMON_QUEUE_POLL_MS = 1_500;
+/** Daemon mode: how long an interrupted turn may take to stop before the new message is abandoned. */
+const DAEMON_STOP_TIMEOUT_MS = 20_000;
+/** Daemon mode: attempts to send one queued message before it is reported as failed. */
+const DAEMON_QUEUE_ATTEMPTS = 3;
 const APP_LIVE_CONTROL_REMOVED = 'The ChatGPT app (26.1120 and later) no longer lets other processes steer or interrupt a turn it is running.';
 function slugFromPrompt(prompt) {
     const words = (prompt ?? '')
@@ -72,6 +78,18 @@ function explainWriterLock(error, action) {
     }
     throw error;
 }
+/** Thread status from app-server: idle, active (with flags such as waitingOnApproval), notLoaded, or systemError. */
+function threadStatus(thread) {
+    if (!isRecord(thread))
+        return { type: null, activeFlags: [] };
+    const status = thread.status;
+    if (typeof status === 'string')
+        return { type: status, activeFlags: [] };
+    if (!isRecord(status))
+        return { type: null, activeFlags: [] };
+    return { type: asString(status.type), activeFlags: asArray(status.activeFlags).filter((flag) => typeof flag === 'string') };
+}
+const STATUS_FORMAT = { includeToolCalls: false, includeToolOutputs: false, includeReasoning: false, maxCharsPerItem: 8000 };
 /**
  * High-level operations exposed as MCP tools. Chats open in a ChatGPT window
  * are driven through the app (live in its UI); everything else goes through a
@@ -90,6 +108,11 @@ export class DesktopBridge {
     runnerOperations = 0;
     modelCache = null;
     nextPendingKey = 1;
+    /** Daemon mode: messages waiting for a busy chat, oldest first, sent by pumpDaemonQueue. */
+    daemonQueues = new Map();
+    daemonPumps = new Set();
+    daemonQueueErrors = new Map();
+    nextQueuedKey = 1;
     /**
      * @param reader long-lived app-server for lists, history, and models; it never loads chats.
      * @param runner app-server that starts and runs turns; stopped when idle to release chats.
@@ -102,6 +125,10 @@ export class DesktopBridge {
         runner.on('notification', (notification) => this.onNotification(notification));
         runner.on('serverRequest', (request) => this.onServerRequest(request));
         runner.on('exit', () => this.onRunnerExit());
+    }
+    /** True when chats run in the app-server daemon that Codex apps reach over SSH or Remote. */
+    get runsInDaemon() {
+        return Boolean(this.options.daemon);
     }
     // ---------------------------------------------------------------- catalog
     async listModels(refresh = false) {
@@ -201,10 +228,18 @@ export class DesktopBridge {
         if (params.project)
             request.cwd = await this.resolveProjectPath(params.project, false);
         const result = await this.reader.request('thread/list', request);
-        const chats = (isRecord(result) ? asArray(result.data) : [])
-            .map((thread) => summarizeThread(thread))
-            .filter((chat) => chat !== null)
-            .map((chat) => (this.turns.get(chat.id)?.status === 'inProgress' ? { ...chat, runningViaBridge: true } : chat));
+        const chats = (isRecord(result) ? asArray(result.data) : []).flatMap((thread) => {
+            const chat = summarizeThread(thread);
+            if (!chat)
+                return [];
+            if (this.options.daemon) {
+                // The daemon reports every running chat, including ones started from a Codex app.
+                const queued = this.daemonQueues.get(chat.id)?.length ?? 0;
+                const running = threadStatus(thread).type === 'active' || this.turns.get(chat.id)?.status === 'inProgress';
+                return [{ ...chat, running, ...(queued > 0 ? { queuedMessages: queued } : {}) }];
+            }
+            return [this.turns.get(chat.id)?.status === 'inProgress' ? { ...chat, runningViaBridge: true } : chat];
+        });
         return { chats, nextCursor: isRecord(result) ? asString(result.nextCursor) : null };
     }
     async readChat(params) {
@@ -236,6 +271,8 @@ export class DesktopBridge {
         };
     }
     async getChatStatus(chatId) {
+        if (this.options.daemon)
+            return this.daemonChatStatus(chatId);
         const tracked = this.turns.get(chatId);
         if (tracked?.status === 'inProgress') {
             const meta = await this.threadMeta(chatId);
@@ -323,10 +360,10 @@ export class DesktopBridge {
             if (status.location === 'bridge')
                 await this.waitForBridgeTurn(chatId, remaining);
             else
-                await sleep(Math.min(2_500, remaining));
+                await sleep(Math.min(status.location === 'daemon' ? this.daemonPollMs() : 2_500, remaining));
             status = await this.getChatStatus(chatId);
         }
-        if (!status.running && status.location !== 'stored' && status.lastAgentMessage === null) {
+        if (!status.running && status.location !== 'stored' && status.location !== 'daemon' && status.lastAgentMessage === null) {
             const history = await this.recentTurns(chatId, 1).catch(() => []);
             status = { ...status, lastAgentMessage: lastAgentMessage(history) };
         }
@@ -535,13 +572,13 @@ export class DesktopBridge {
         return this.withChatLock(params.chatId, () => this.sendMessageLocked(params));
     }
     async sendMessageLocked(params) {
+        if (this.options.daemon)
+            return this.sendInDaemon(params, params.whenBusy ?? 'queue');
         const whenBusy = params.whenBusy ?? 'reject';
         const tracked = this.turns.get(params.chatId);
         if (tracked?.status === 'inProgress') {
             return this.handleBusyBridgeChat(params, tracked, whenBusy);
         }
-        if (this.options.daemon)
-            return this.sendThroughRunner(params);
         let live;
         try {
             live = (await this.desktop.liveState(params.chatId, 'definitive')).state;
@@ -611,6 +648,186 @@ export class DesktopBridge {
         });
         return { chatId: params.chatId, deliveredVia: 'bridge', action: 'started', turnId };
     }
+    // ------------------------------------------------------------ daemon mode
+    /**
+     * Daemon mode: the daemon knows every running turn, including turns started from a
+     * Codex app over SSH or Remote, so busy chats are detected from its state.
+     */
+    async sendInDaemon(params, whenBusy) {
+        const state = await this.daemonState(params.chatId);
+        if (!state.summary)
+            throw new BridgeError(`Chat ${params.chatId} was not found.`);
+        // Check model, effort, and speed now, so a queued message cannot fail on them later.
+        await this.resolveTurnOptions(params, state.summary.model);
+        // Earlier queued messages go first, even if the chat has just become free.
+        if (whenBusy === 'queue' && (this.daemonQueues.get(params.chatId)?.length ?? 0) > 0)
+            return this.enqueueForDaemon(params, state.activeTurnId);
+        if (!state.running)
+            return this.sendThroughRunner(params);
+        switch (whenBusy) {
+            case 'queue':
+                return this.enqueueForDaemon(params, state.activeTurnId);
+            case 'steer': {
+                const turnId = this.requireActiveTurn(state);
+                await this.withRunner(async () => {
+                    await this.runner.request('thread/resume', { threadId: params.chatId, excludeTurns: true });
+                    await this.runner.request('turn/steer', { threadId: params.chatId, expectedTurnId: turnId, input: textInput(params.message) });
+                });
+                return { chatId: params.chatId, deliveredVia: 'bridge', action: 'steered', turnId };
+            }
+            case 'interrupt': {
+                await this.stopDaemonTurn(params.chatId, this.requireActiveTurn(state));
+                const sent = await this.sendThroughRunner(params);
+                return { ...sent, action: 'interruptedAndStarted' };
+            }
+            default:
+                throw new BridgeError('This chat is busy. Use whenBusy "queue" (the default) to send the message after the current turn, "steer" to add it to the running turn, or "interrupt" to stop the turn first.');
+        }
+    }
+    requireActiveTurn(state) {
+        if (!state.activeTurnId)
+            throw new BridgeError('The running turn has not reported its id yet. Try again in a moment.');
+        return state.activeTurnId;
+    }
+    enqueueForDaemon(params, activeTurnId) {
+        const queue = this.daemonQueues.get(params.chatId) ?? [];
+        const entry = {
+            id: `queued_${this.nextQueuedKey++}`,
+            message: params.message,
+            turn: { model: params.model, effort: params.effort, speed: params.speed },
+            queuedAt: new Date().toISOString(),
+            attempts: 0,
+        };
+        queue.push(entry);
+        this.daemonQueues.set(params.chatId, queue);
+        this.daemonQueueErrors.delete(params.chatId);
+        this.pumpDaemonQueue(params.chatId);
+        return {
+            chatId: params.chatId,
+            deliveredVia: 'bridge',
+            action: 'queued',
+            turnId: activeTurnId,
+            queuedMessageId: entry.id,
+            position: queue.length,
+            note: 'The chat is busy. This message is sent automatically as soon as the current turn ends. Do not send it again; use wait_for_chat to follow it.',
+        };
+    }
+    /** Sends a chat's queued messages one at a time, each as soon as the chat is free. */
+    pumpDaemonQueue(chatId) {
+        if (this.daemonPumps.has(chatId))
+            return;
+        this.daemonPumps.add(chatId);
+        void (async () => {
+            try {
+                for (;;) {
+                    const queue = this.daemonQueues.get(chatId);
+                    const next = queue?.[0];
+                    if (!queue || !next)
+                        return;
+                    let delivered = false;
+                    try {
+                        delivered = await this.withChatLock(chatId, async () => {
+                            // A turn may have started since the last check, from here or from a Codex app.
+                            if ((await this.daemonState(chatId)).running)
+                                return false;
+                            queue.shift();
+                            next.attempts += 1;
+                            await this.sendThroughRunner({ chatId, message: next.message, ...next.turn });
+                            return true;
+                        });
+                    }
+                    catch (error) {
+                        const message = errorMessage(error);
+                        // An unconfirmed start may have run; sending it again could run it twice.
+                        const retry = next.attempts < DAEMON_QUEUE_ATTEMPTS && !/did not confirm/i.test(message);
+                        if (retry && queue[0] !== next)
+                            queue.unshift(next);
+                        if (!retry)
+                            this.daemonQueueErrors.set(chatId, `${truncate(next.message, 80)}: ${message}`);
+                        log.warn('queued message not sent', { chatId, queuedMessageId: next.id, retry, message });
+                    }
+                    if (!delivered)
+                        await sleep(this.daemonPollMs());
+                }
+            }
+            finally {
+                this.daemonPumps.delete(chatId);
+                if (this.daemonQueues.get(chatId)?.length === 0)
+                    this.daemonQueues.delete(chatId);
+            }
+        })();
+    }
+    async stopDaemonTurn(chatId, turnId) {
+        await this.withRunner(async () => {
+            await this.runner.request('thread/resume', { threadId: chatId, excludeTurns: true });
+            await this.runner.request('turn/interrupt', { threadId: chatId, turnId });
+        });
+        const deadline = Date.now() + DAEMON_STOP_TIMEOUT_MS;
+        do {
+            if (!(await this.daemonState(chatId)).running)
+                return;
+            await sleep(300);
+        } while (Date.now() < deadline);
+        throw new BridgeError('The running turn did not stop in time; the new message was not sent.');
+    }
+    /** Reads a chat's live state from the daemon. The summary view keeps messages and drops tool output. */
+    async daemonState(chatId) {
+        const [thread, page] = await Promise.all([
+            this.runner.request('thread/read', { threadId: chatId, includeTurns: false }),
+            this.runner.request('thread/turns/list', { threadId: chatId, limit: 2, sortDirection: 'desc', itemsView: 'summary' }),
+        ]);
+        const raw = isRecord(thread) ? thread.thread : null;
+        const { type, activeFlags } = threadStatus(raw);
+        const history = (isRecord(page) ? asArray(page.data) : [])
+            .map((turn) => formatTurn(turn, STATUS_FORMAT))
+            .filter((turn) => turn !== null)
+            .reverse();
+        const last = history.at(-1) ?? null;
+        // The daemon is the source of truth. A turn this server started can end without it
+        // hearing about it (for example after a reconnect), so settle that record here.
+        const running = type === 'active' || (type !== 'idle' && last?.status === 'inProgress');
+        const tracked = this.turns.get(chatId);
+        if (!running && tracked?.status === 'inProgress' && tracked.turnId) {
+            this.completeTrackedTurn(tracked, last?.id === tracked.turnId ? last.status : 'completed', null);
+        }
+        const activeTurnId = running ? (last?.status === 'inProgress' ? last.id : (tracked?.status === 'inProgress' ? tracked.turnId : null)) : null;
+        return { summary: summarizeThread(raw), running, activeTurnId, activeFlags, history };
+    }
+    async daemonChatStatus(chatId) {
+        const state = await this.daemonState(chatId);
+        if (!state.summary)
+            throw new BridgeError(`Chat ${chatId} was not found.`);
+        const queued = this.daemonQueues.get(chatId)?.length ?? 0;
+        const last = state.history.at(-1) ?? null;
+        const notes = [];
+        if (state.activeFlags.length > 0) {
+            notes.push(`The turn is paused (${state.activeFlags.join(', ')}). Answer it with respond_to_request if this server started it, otherwise from the Codex app.`);
+        }
+        if (queued > 0)
+            notes.push(`${queued} queued message(s) will be sent one by one as soon as the chat is free.`);
+        const queueError = this.daemonQueueErrors.get(chatId);
+        if (queueError)
+            notes.push(`A queued message could not be sent: ${queueError}`);
+        return {
+            chatId,
+            location: 'daemon',
+            running: state.running,
+            activeTurnId: state.activeTurnId,
+            title: state.summary.title,
+            cwd: state.summary.cwd,
+            model: state.summary.model,
+            reasoningEffort: state.summary.reasoningEffort,
+            speed: null,
+            lastTurn: last ? { id: last.id, status: last.status, completedAt: last.completedAt } : null,
+            lastAgentMessage: lastAgentMessage(state.history) ?? this.turns.get(chatId)?.lastAgentMessage ?? null,
+            pendingRequests: this.pendingFor(chatId).map((request) => ({ type: request.kind, requestId: request.requestId })),
+            queuedMessages: queued,
+            ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+        };
+    }
+    daemonPollMs() {
+        return this.options.daemonQueuePollMs ?? DAEMON_QUEUE_POLL_MS;
+    }
     /** Follow-ups for chats the app cannot be driven live for: queue the message and let the app send it. */
     async sendThroughAppQueue(params, whenBusy) {
         const meta = await this.threadMeta(params.chatId);
@@ -652,6 +869,24 @@ export class DesktopBridge {
         return this.withChatLock(chatId, () => this.interruptChatLocked(chatId));
     }
     async interruptChatLocked(chatId) {
+        if (this.options.daemon) {
+            const state = await this.daemonState(chatId);
+            if (!state.running)
+                return { chatId, interrupted: false, via: null, turnId: null };
+            const turnId = this.requireActiveTurn(state);
+            await this.withRunner(async () => {
+                await this.runner.request('thread/resume', { threadId: chatId, excludeTurns: true });
+                await this.runner.request('turn/interrupt', { threadId: chatId, turnId });
+            });
+            const queued = this.daemonQueues.get(chatId)?.length ?? 0;
+            return {
+                chatId,
+                interrupted: true,
+                via: 'daemon',
+                turnId,
+                ...(queued > 0 ? { note: `${queued} queued message(s) will now be sent.` } : {}),
+            };
+        }
         const tracked = this.turns.get(chatId);
         if (tracked?.status === 'inProgress' && tracked.turnId) {
             await this.runner.request('turn/interrupt', { threadId: chatId, turnId: tracked.turnId });
@@ -768,6 +1003,9 @@ export class DesktopBridge {
     }
     /** Persisted history marks a turn that is still running elsewhere as interrupted; correct it from live state. */
     async markRunningTurn(chatId, turns) {
+        // The daemon reports live turn status itself.
+        if (this.options.daemon)
+            return;
         const last = turns.at(-1);
         if (!last || last.status !== 'interrupted' || last.completedAt)
             return;
@@ -1012,6 +1250,9 @@ export class DesktopBridge {
     /** Stops the runner once it is idle so the chats it loaded can be opened in the app again. */
     scheduleRunnerStop() {
         this.cancelRunnerStop();
+        // The daemon outlives this server and holds the chats either way; keep one open connection.
+        if (this.options.daemon)
+            return;
         const timer = setTimeout(() => {
             this.runnerStopTimer = null;
             if (this.runnerBusy() || !this.runner.isRunning())

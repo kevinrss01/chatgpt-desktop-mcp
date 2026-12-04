@@ -440,7 +440,7 @@ export function importTunnelCredentials(file) {
 function agentEnvironment(node) {
     const path = [dirname(node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
     const env = { PATH: [...new Set(path)].join(':'), CHATGPT_DESKTOP_MCP_CONFIG_DIR: configDir() };
-    for (const key of ['CODEX_HOME', 'CHATGPT_DESKTOP_MCP_CODEX_BIN', 'CHATGPT_DESKTOP_MCP_LOG']) {
+    for (const key of ['CODEX_HOME', 'CHATGPT_DESKTOP_MCP_CODEX_BIN', 'CHATGPT_DESKTOP_MCP_LOG', 'CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE']) {
         const value = process.env[key]?.trim();
         if (value)
             env[key] = value;

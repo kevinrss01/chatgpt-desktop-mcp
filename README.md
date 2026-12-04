@@ -26,7 +26,9 @@ The bridge routes each request to the right place:
 
 Codex lets only one process write to a chat at a time. Default app execution keeps that owner inside the desktop app. Explicit background execution still locks its chats until the runner's last active turn finishes and the runner exits. If a new chat's prompt cannot be queued, the empty chat is archived and the call fails; the bridge never silently falls back to a headless turn.
 
-**A Mac you use from another Mac over SSH:** the Codex app on your other Mac talks to this Mac's `codex app-server` daemon, while app delivery hands chats to the ChatGPT app running on this Mac. That app then owns them, and your other Mac shows "This is open in another app". Start the server with `--daemon` (`chatgpt-desktop-mcp service install --daemon` saves it): new chats and follow-ups then run in the daemon, through its control socket `~/.codex/app-server-control/app-server-control.sock`, so the Codex app connected over SSH shows them live and you can type in them. Chats already loaded by the ChatGPT app on this Mac stay locked until that app releases them, for example when it quits.
+**A Mac you use from another Mac over SSH or Remote:** the Codex app on your other Mac talks to this Mac's `codex app-server` daemon, while app delivery hands chats to the ChatGPT app running on this Mac. That app then owns them, and your other Mac shows "This is open in another app". Start the server with `--daemon` (`chatgpt-desktop-mcp service install --daemon` saves it): new chats and follow-ups then run in the daemon, through its control socket `~/.codex/app-server-control/app-server-control.sock`, so the Codex app connected over SSH or Remote shows them live and you can type in them. Chats already loaded by the ChatGPT app on this Mac stay locked until that app releases them, for example when it quits.
+
+In daemon mode the server reads every chat's live state from the daemon, including chats started from a Codex app: `list_chats` marks running chats, and `get_chat_status`, `wait_for_chat`, steering, and `interrupt_chat` work on any of them. `send_message` on a busy chat queues the message by default and sends it as soon as the current turn ends (`action: "queued"` with its `position`); `whenBusy: "steer"` adds it to the running turn and `"interrupt"` stops the turn first. Queued messages live in the server's memory, so a server restart drops those not yet sent.
 
 **Upgrading from 0.4:** ChatGPT 26.1120 removed the IPC router that 0.4 used to hand chats to the app. 0.4 then created empty chats that showed the app's default model. 0.5 delivers through the chat queue instead. `send_message` accepts `whenBusy: "queue"` and can return `action: "queued"`. Steer and interrupt only work for background runs; changing the model of a chat loaded in the app is refused.
 
@@ -125,7 +127,7 @@ To try tools from a terminal: `CDM_URL=http://127.0.0.1:8723/mcp CDM_TOKEN=... n
 | `get_chat_status` | Whether the chat is running and where (`app`, `bridge`, or `stored`), its model, effort, and speed, pending approvals, and the latest assistant message. |
 | `wait_for_chat` | Waits until the chat stops running (up to 300 s), then returns its status. |
 | `create_chat` | Starts a chat in a project (or a new folder under `~/Documents/Codex/<date>/`, as the app does) with an optional first prompt, model, effort, speed, sandbox, and approval policy. |
-| `send_message` | Sends a follow-up. If the chat is busy, `whenBusy` chooses to reject, queue it after the current turn, or (background runs only) steer or interrupt. |
+| `send_message` | Sends a follow-up. If the chat is busy, `whenBusy` chooses to reject, queue it after the current turn, steer, or interrupt. In daemon mode it queues by default, and steer and interrupt work for every chat; otherwise they only work for background runs. |
 | `interrupt_chat` | Stops the running turn. |
 | `rename_chat`, `archive_chat` | Retitle, archive, or restore a chat. |
 | `list_pending_requests`, `respond_to_request` | See and answer command, file, question, and MCP approval requests from chats the bridge runs. |
@@ -262,6 +264,8 @@ Agents then pass `machine` to any tool:
 | `all` | Every Mac, for `list_chats` and `list_pending_requests`; results are merged and each item names its machine |
 
 Results from a routed call include `machine`, so the agent knows where a chat lives. `list_machines` reports, for each Mac, whether it answers, whether the endpoint can control it or only read it, its version, and whether its ChatGPT app is open for live control.
+
+Tools that take a `chatId` find the chat by themselves when `machine` is omitted: they go to the Mac where the chat was created or last seen, and otherwise try each reachable Mac in turn. Set `CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE` (for example `auto`) when installing the service to choose where `create_chat`, `list_projects`, and `list_models` go when `machine` is omitted. Both `effort` and `reasoningEffort` are accepted.
 
 Machines are managed only from the command line, never through MCP. Tokens for other Macs are stored in `~/.config/chatgpt-desktop-mcp/machines.json` with owner-only permissions. A few ways to limit what the endpoint can do:
 

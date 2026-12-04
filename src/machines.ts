@@ -227,15 +227,18 @@ class RemoteMachine {
     void client?.close().catch(() => undefined);
   }
 
-  async callTool(name: string, args: Record<string, unknown>, timeoutMs = CALL_TIMEOUT_MS): Promise<CallToolResult> {
+  /**
+   * @param retryRead replay the call once on a stale connection. Only for reads: a write
+   * whose response was lost may already have run, so sending it again could run it twice.
+   */
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = CALL_TIMEOUT_MS, retryRead = false): Promise<CallToolResult> {
     for (let attempt = 0; ; attempt += 1) {
       try {
         const client = await this.connect();
         return (await client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs })) as CallToolResult;
       } catch (error) {
         this.reset();
-        // Retry once on a stale connection; the servers are stateless, so reconnecting is cheap.
-        if (attempt === 0 && !/timed out|timeout/i.test(errorMessage(error))) continue;
+        if (retryRead && attempt === 0 && !/timed out|timeout/i.test(errorMessage(error))) continue;
         throw error;
       }
     }
@@ -255,7 +258,7 @@ class RemoteMachine {
       error: null,
     };
     try {
-      const result = await this.callTool('list_machines', { includeOthers: false }, STATUS_TIMEOUT_MS);
+      const result = await this.callTool('list_machines', { includeOthers: false }, STATUS_TIMEOUT_MS, true);
       const text = result.content.find((part) => part.type === 'text');
       const parsed: unknown = text && text.type === 'text' ? JSON.parse(text.text) : null;
       const self = isRecord(parsed) && Array.isArray(parsed.machines) ? parsed.machines.find((entry) => isRecord(entry) && entry.local === true) : null;

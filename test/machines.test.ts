@@ -101,8 +101,12 @@ describe('machine routing', () => {
     const offline = await call(client, 'list_models', { machine: 'gone' });
     expect(offline.isError).toBe(true);
     expect(offline.value).toMatch(/^gone: not reachable/);
-    const elsewhere = await call(client, 'get_chat_status', { chatId: 'mini-new' });
-    expect(elsewhere.value).toContain('pass machine');
+    // Follow-ups find the chat without machine: the one just created, then one never seen here.
+    expect((await call(client, 'get_chat_status', { chatId: 'mini-new' })).value).toMatchObject({ machine: 'mini', chatId: 'mini-new' });
+    expect((await call(client, 'get_chat_status', { chatId: 'mini-older' })).value).toMatchObject({ machine: 'mini', chatId: 'mini-older' });
+    const nowhere = await call(client, 'get_chat_status', { chatId: 'missing-chat' });
+    expect(nowhere.isError).toBe(true);
+    expect(nowhere.value).toContain('No reachable Mac has chat missing-chat');
     await client.close();
   });
 

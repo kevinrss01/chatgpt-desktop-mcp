@@ -8,8 +8,15 @@ const INSTRUCTIONS = `Controls Codex chats in the ChatGPT desktop app on the use
 New chats and messages run in the desktop app by default: the message goes into the chat's queue and the app sends it, so the user sees it live and can type in the chat. If the chat is busy, the message waits in the queue (action "queued") and must not be sent again. Set execution to "background" explicitly for headless runs, which lock the chat until the run finishes.
 Typical flow: list_chats or create_chat, then send_message, then wait_for_chat and read_chat.
 Use list_models to discover valid model, reasoning effort, and speed values.`;
-const MACHINE_INSTRUCTIONS = (localName) => `
-This server reaches several Macs. Call list_machines to see which are available, then pass machine to any tool. Omit machine to use this Mac ("${localName}"), or pass "auto" for the first available Mac. list_chats and list_pending_requests also accept "all".`;
+const DAEMON_INSTRUCTIONS = `Controls Codex chats in this Mac's Codex engine (the app-server daemon). The user's Codex apps reach the same engine over SSH or Remote, so chats created or continued here appear there live, and chats the user started there can be read, continued, steered, or stopped here.
+Typical flow: create_chat (or find a chat with list_chats, where running shows which ones are working), then wait_for_chat and read_chat.
+send_message on a busy chat queues the message by default (action "queued"): it is sent automatically as soon as the current turn ends, so do not send it again. Use whenBusy "steer" to add it to the running turn now, or "interrupt" to stop the turn and start the message instead.
+Use list_models to discover valid model, effort, and speed values.`;
+const MACHINE_INSTRUCTIONS = (localName, newChatMachine) => `
+This server reaches several Macs. Call list_machines to see which are available. Pass "auto" for the first available Mac. Keep follow-ups on the machine returned when the chat was created. list_chats and list_pending_requests also accept "all".` +
+    (newChatMachine
+        ? ` When machine is omitted, create_chat, list_projects, and list_models use "${newChatMachine}". Other tools use "${localName}".`
+        : ` Omit machine to use "${localName}".`);
 function ok(value) {
     return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
 }
@@ -36,6 +43,20 @@ function remoteValue(result, machine) {
     }
 }
 const REMOTE_WAIT_CHUNK_SECONDS = 60;
+/** Errors that mean a chat id does not exist on the machine that was asked. */
+const MISSING_CHAT = /not loaded|not found|no rollout|unknown (thread|chat)/i;
+/** Which machine each recently used chat lives on, so follow-ups without machine reach it directly. */
+const chatMachines = new Map();
+const CHAT_MACHINE_CACHE_SIZE = 1000;
+function rememberChatMachine(chatId, machine) {
+    chatMachines.delete(chatId);
+    chatMachines.set(chatId, machine);
+    if (chatMachines.size > CHAT_MACHINE_CACHE_SIZE) {
+        const oldest = chatMachines.keys().next().value;
+        if (oldest !== undefined)
+            chatMachines.delete(oldest);
+    }
+}
 /** Waits on a remote chat in short calls, so tunnels and proxies with request time limits do not cut the wait. */
 async function waitRemote(target, chatId, seconds) {
     const deadline = Date.now() + seconds * 1000;
@@ -46,7 +67,7 @@ async function waitRemote(target, chatId, seconds) {
             return value;
     }
 }
-async function forward(name, target, args) {
+async function forward(name, target, args, readOnly) {
     if (name === 'wait_for_chat') {
         const seconds = typeof args.timeoutSeconds === 'number' ? args.timeoutSeconds : 60;
         return waitRemote(target, String(args.chatId), seconds);
@@ -60,22 +81,39 @@ async function forward(name, target, args) {
             return sent;
         return { ...sent, result: await waitRemote(target, chatId, typeof waitSeconds === 'number' ? waitSeconds : 60) };
     }
-    return remoteValue(await target.remote.callTool(name, args), target.name);
+    return remoteValue(await target.remote.callTool(name, args, undefined, readOnly), target.name);
 }
 const chatId = z.string().min(1).describe('Chat id from list_chats or create_chat.');
-const execution = z.enum(['app', 'background']).optional().describe('Default app: the desktop app runs the message, live in its window. Background explicitly uses the headless engine and locks the chat while running.');
+const executionFor = (daemon) => z
+    .enum(['app', 'background'])
+    .optional()
+    .describe(daemon
+    ? 'Ignored on this Mac: every chat runs in its Codex engine, shared with the Codex apps connected to it.'
+    : 'Default app: the desktop app runs the message, live in its window. Background explicitly uses the headless engine and locks the chat while running.');
 const turnOptions = {
     model: z.string().optional().describe('Model id from list_models. Defaults to the chat or app default.'),
     effort: z.string().optional().describe('Reasoning effort supported by the model, for example low, medium, high, xhigh.'),
+    reasoningEffort: z.string().optional().describe('Same as effort (the name used in results).'),
     speed: z
         .string()
         .optional()
         .describe('Speed tier from list_models, for example "standard", "fast" (priority), or "ultrafast" when the model offers it.'),
 };
-export function createMcpServer(bridge, scope, version, router) {
+/** Accepts reasoningEffort, the name results use, as well as effort. */
+function withEffort(args) {
+    const { reasoningEffort, ...rest } = args;
+    if (rest.effort && reasoningEffort && rest.effort !== reasoningEffort) {
+        throw new BridgeError(`effort "${rest.effort}" and reasoningEffort "${reasoningEffort}" disagree; pass only one.`);
+    }
+    return { ...rest, effort: rest.effort ?? reasoningEffort };
+}
+export function createMcpServer(bridge, scope, version, router, newChatMachine) {
     const routed = router?.hasMachines() ?? false;
     const localName = router?.localName() ?? null;
-    const instructions = routed && localName ? INSTRUCTIONS + MACHINE_INSTRUCTIONS(localName) : INSTRUCTIONS;
+    const daemon = bridge.runsInDaemon;
+    const base = daemon ? DAEMON_INSTRUCTIONS : INSTRUCTIONS;
+    const instructions = routed && localName ? base + MACHINE_INSTRUCTIONS(localName, newChatMachine) : base;
+    const execution = executionFor(daemon);
     const server = new McpServer({ name: SERVER_NAME, version }, { instructions });
     const readOnly = { readOnlyHint: true, openWorldHint: false };
     const gatherAll = async (name, args, field, handler) => {
@@ -108,10 +146,11 @@ export function createMcpServer(bridge, scope, version, router) {
     /** Registers a tool that runs here, or on the machine named in its machine argument. */
     const register = (name, config, options, typedHandler) => {
         const handler = (args) => typedHandler(args);
+        const defaultMachine = name === 'list_projects' || name === 'list_models' || name === 'create_chat' ? newChatMachine : undefined;
         const machineArgument = z
             .string()
             .optional()
-            .describe(`Machine from list_machines. Omit for this Mac (${localName}); "auto" picks the first available Mac${options.all ? '; "all" lists every Mac' : ''}.`);
+            .describe(`Machine from list_machines. Omission selects ${defaultMachine ?? localName}; "auto" picks the first available Mac${options.all ? '; "all" lists every Mac' : ''}.`);
         const inputSchema = routed ? { ...(config.inputSchema ?? {}), machine: machineArgument } : { ...(config.inputSchema ?? {}) };
         const run = async (rawArgs) => {
             try {
@@ -121,26 +160,40 @@ export function createMcpServer(bridge, scope, version, router) {
                 const requested = typeof machine === 'string' ? machine.trim().toLowerCase() : undefined;
                 if (options.all && requested === 'all')
                     return ok(await gatherAll(name, args, options.all, handler));
-                const target = await router.resolve(requested, options.control);
-                if (target.kind === 'local') {
-                    try {
-                        return ok(withMachine(await handler(args), target.name));
-                    }
-                    catch (error) {
-                        // A chat id from another Mac is unknown here; tell the agent how to reach it.
-                        if (typeof args.chatId === 'string' && /not loaded|not found|no rollout|unknown (thread|chat)/i.test(errorMessage(error))) {
-                            throw new BridgeError(`${errorMessage(error)}. This chat is not on ${target.name}; if it lives on another Mac, pass machine (see list_machines).`, { cause: error });
-                        }
-                        throw error;
-                    }
-                }
+                const chat = typeof args.chatId === 'string' ? args.chatId : null;
+                const runOn = async (target) => {
+                    const value = target.kind === 'local' ? await handler(args) : await forward(name, target, args, !options.control).catch((error) => {
+                        if (error instanceof BridgeError)
+                            throw error;
+                        throw new BridgeError(`${target.name}: ${describeMachineError(error)}`, { cause: error });
+                    });
+                    const created = name === 'create_chat' && isRecord(value) && typeof value.chatId === 'string' ? value.chatId : null;
+                    if (chat ?? created)
+                        rememberChatMachine((chat ?? created), target.name);
+                    return withMachine(value, target.name);
+                };
+                // Without machine, a chat id goes where it was last seen, else to the default machine.
+                const remembered = !requested && chat ? chatMachines.get(chat) : undefined;
+                const target = await router.resolve(requested || remembered || defaultMachine, options.control);
                 try {
-                    return ok(withMachine(await forward(name, target, args), target.name));
+                    return ok(await runOn(target));
                 }
                 catch (error) {
-                    if (error instanceof BridgeError)
+                    if (requested || !chat || !MISSING_CHAT.test(errorMessage(error)))
                         throw error;
-                    throw new BridgeError(`${target.name}: ${describeMachineError(error)}`, { cause: error });
+                    // The agent did not say where the chat lives: look for it on the other machines.
+                    for (const other of router.targets()) {
+                        if (other.name === target.name)
+                            continue;
+                        try {
+                            const resolved = await router.resolve(other.name, options.control);
+                            return ok(await runOn(resolved));
+                        }
+                        catch (otherError) {
+                            log.debug('chat not on machine', { tool: name, machine: other.name, message: errorMessage(otherError) });
+                        }
+                    }
+                    throw new BridgeError(`${errorMessage(error)}. No reachable Mac has chat ${chat}; check the id with list_chats (machine "all").`, { cause: error });
                 }
             }
             catch (error) {
@@ -181,7 +234,9 @@ export function createMcpServer(bridge, scope, version, router) {
     }, { control: false }, async () => bridge.listProjects());
     register('list_chats', {
         title: 'List chats',
-        description: 'Lists Codex chats, most recently updated first.',
+        description: daemon
+            ? 'Lists Codex chats, most recently updated first. running is true for every chat with a turn in progress, whoever started it.'
+            : 'Lists Codex chats, most recently updated first.',
         inputSchema: {
             limit: z.number().int().min(1).max(100).optional().describe('Default 20.'),
             cursor: z.string().optional().describe('nextCursor from a previous call.'),
@@ -208,7 +263,7 @@ export function createMcpServer(bridge, scope, version, router) {
     }, { control: false }, async (args) => bridge.readChat(args));
     register('get_chat_status', {
         title: 'Get chat status',
-        description: 'Reports whether a chat is running, where it runs (app window, bridge, or stored only), its current model settings, pending approvals, and the latest assistant message.',
+        description: 'Reports whether a chat is running, where it runs (app window, bridge, the shared Codex engine, or stored only), its current model settings, pending approvals, queued messages, and the latest assistant message.',
         inputSchema: { chatId },
         annotations: readOnly,
     }, { control: false }, async ({ chatId: id }) => bridge.getChatStatus(id));
@@ -231,7 +286,9 @@ export function createMcpServer(bridge, scope, version, router) {
         return server;
     register('create_chat', {
         title: 'Create chat',
-        description: 'Creates a Codex chat in the desktop app with the requested model, effort, and speed, and runs the prompt there. Returns turnStarted false with a note if the prompt is still queued; it will run without being sent again. Use execution background explicitly for headless runs. Without a project, creates a folder under the workspace root.',
+        description: daemon
+            ? "Creates a Codex chat in this Mac's Codex engine with the requested model, effort, and speed, and runs the prompt. It appears live in the Codex apps connected to this Mac. Without a project, creates a folder under the workspace root. Pass wait true to get the first answer in the same call."
+            : 'Creates a Codex chat in the desktop app with the requested model, effort, and speed, and runs the prompt there. Returns turnStarted false with a note if the prompt is still queued; it will run without being sent again. Use execution background explicitly for headless runs. Without a project, creates a folder under the workspace root.',
         inputSchema: {
             prompt: z.string().optional().describe('First message. Omit to create an empty chat.'),
             project: z.string().optional().describe('Project name from list_projects or an absolute folder path.'),
@@ -245,14 +302,16 @@ export function createMcpServer(bridge, scope, version, router) {
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, { control: true }, async ({ wait, waitSeconds, ...params }) => {
-        const created = await bridge.createChat(params);
+        const created = await bridge.createChat(withEffort(params));
         if (!wait || !created.turnStarted)
             return created;
         return { ...created, result: await bridge.waitForChat(created.chatId, (waitSeconds ?? 60) * 1000) };
     });
     register('send_message', {
         title: 'Send message',
-        description: 'Sends a message to an existing chat through the ChatGPT app, where it appears live. Model, effort, or speed can only be changed while the chat is not loaded in the app.',
+        description: daemon
+            ? 'Sends a message to an existing chat, including one started from a Codex app, where it appears live. If the chat is busy, the message is queued by default and sent as soon as the current turn ends.'
+            : 'Sends a message to an existing chat through the ChatGPT app, where it appears live. Model, effort, or speed can only be changed while the chat is not loaded in the app.',
         inputSchema: {
             chatId,
             message: z.string().min(1),
@@ -261,20 +320,24 @@ export function createMcpServer(bridge, scope, version, router) {
             whenBusy: z
                 .enum(['reject', 'queue', 'steer', 'interrupt'])
                 .optional()
-                .describe('If the chat is already running: reject (default), queue it to run after the current turn, steer the running turn, or interrupt it first. Steer and interrupt only work for background runs.'),
+                .describe(daemon
+                ? 'If the chat is running: queue (default) sends it right after the current turn, steer adds it to the running turn now, interrupt stops the turn and starts this message, reject returns an error.'
+                : 'If the chat is already running: reject (default), queue it to run after the current turn, steer the running turn, or interrupt it first. Steer and interrupt only work for background runs.'),
             wait: z.boolean().optional().describe('Wait for the turn to finish (up to waitSeconds).'),
             waitSeconds: z.number().int().min(1).max(300).optional().describe('Default 60.'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, { control: true }, async ({ wait, waitSeconds, ...params }) => {
-        const sent = await bridge.sendMessage(params);
+        const sent = await bridge.sendMessage(withEffort(params));
         if (!wait)
             return sent;
         return { ...sent, result: await bridge.waitForChat(params.chatId, (waitSeconds ?? 60) * 1000) };
     });
     register('interrupt_chat', {
         title: 'Interrupt chat',
-        description: 'Stops the running turn of a chat.',
+        description: daemon
+            ? 'Stops the running turn of a chat, including one started from a Codex app. Messages queued with send_message are sent next.'
+            : 'Stops the running turn of a chat.',
         inputSchema: { chatId },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     }, { control: true }, async ({ chatId: id }) => bridge.interruptChat(id));

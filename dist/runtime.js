@@ -16,12 +16,14 @@ export function packageVersion() {
 export function createRuntime(options = {}) {
     const version = packageVersion();
     const binary = resolveCodexBinary(options.codexBinary);
-    const reader = new AppServerClient({ binary: binary.path, clientVersion: version });
     const runner = new AppServerClient({
         binary: binary.path,
         clientVersion: version,
         socketPath: options.daemon ? appServerDaemonSocketPath() : undefined,
     });
+    // The daemon already has every chat's live state, so it also answers reads; a separate
+    // reader process would only see stored history and miss turns started from a Codex app.
+    const reader = options.daemon ? runner : new AppServerClient({ binary: binary.path, clientVersion: version });
     const ipc = new DesktopIpcClient();
     const bridge = new DesktopBridge(reader, runner, new DesktopApp(ipc), {
         workspaceRoot: options.workspaceRoot ?? defaultWorkspaceRoot(),
