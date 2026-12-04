@@ -19,6 +19,9 @@ Typical flow: create_chat (or find a chat with list_chats, where running shows w
 send_message on a busy chat queues the message by default (action "queued"): it is sent automatically as soon as the current turn ends, so do not send it again. Use whenBusy "steer" to add it to the running turn now, or "interrupt" to stop the turn and start the message instead.
 Use list_models to discover valid model, effort, and speed values.`;
 
+const AGENT_INSTRUCTIONS = `
+To manage several agents: overview shows every chat that is working, waiting for an answer, or recently active, with its last message and context use; wait_for_chats waits for several chats at once; get_usage shows the capacity left on each account before heavy work.`;
+
 const MACHINE_INSTRUCTIONS = (localName: string, newChatMachine?: string) =>
   `
 This server reaches several Macs. Call list_machines to see which are available. Pass "auto" for the first available Mac. Keep follow-ups on the machine returned when the chat was created. list_chats and list_pending_requests also accept "all".` +
@@ -32,7 +35,9 @@ type Handler = (args: Args) => Promise<unknown>;
 interface ToolOptions {
   control: boolean;
   /** Array field merged across machines when machine is "all". */
-  all?: 'chats' | 'requests';
+  all?: 'chats' | 'requests' | 'agents';
+  /** Machine used when the caller omits one; "all" merges every Mac. */
+  defaultMachine?: string;
 }
 
 function ok(value: unknown): CallToolResult {
@@ -95,6 +100,15 @@ async function forward(name: string, target: Extract<Target, { kind: 'remote' }>
     const seconds = typeof args.timeoutSeconds === 'number' ? args.timeoutSeconds : 60;
     return waitRemote(target, String(args.chatId), seconds);
   }
+  if (name === 'wait_for_chats') {
+    // Wait in short calls, like wait_for_chat, so tunnels do not cut a long wait.
+    const deadline = Date.now() + (typeof args.timeoutSeconds === 'number' ? args.timeoutSeconds : 60) * 1000;
+    for (;;) {
+      const chunk = Math.max(1, Math.min(REMOTE_WAIT_CHUNK_SECONDS, Math.ceil((deadline - Date.now()) / 1000)));
+      const value = remoteValue(await target.remote.callTool(name, { ...args, timeoutSeconds: chunk }, (chunk + 60) * 1000, readOnly), target.name);
+      if (!isRecord(value) || value.timedOut !== true || Date.now() >= deadline) return value;
+    }
+  }
   if ((name === 'create_chat' || name === 'send_message') && args.wait === true) {
     const { wait: _wait, waitSeconds, ...rest } = args;
     const sent = remoteValue(await target.remote.callTool(name, rest), target.name);
@@ -139,13 +153,13 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
   const routed = router?.hasMachines() ?? false;
   const localName = router?.localName() ?? null;
   const daemon = bridge.runsInDaemon;
-  const base = daemon ? DAEMON_INSTRUCTIONS : INSTRUCTIONS;
+  const base = (daemon ? DAEMON_INSTRUCTIONS : INSTRUCTIONS) + AGENT_INSTRUCTIONS;
   const instructions = routed && localName ? base + MACHINE_INSTRUCTIONS(localName, newChatMachine) : base;
   const execution = executionFor(daemon);
   const server = new McpServer({ name: SERVER_NAME, version }, { instructions });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
-  const gatherAll = async (name: string, args: Args, field: 'chats' | 'requests', handler: Handler): Promise<unknown> => {
+  const gatherAll = async (name: string, args: Args, field: 'chats' | 'requests' | 'agents', handler: Handler): Promise<unknown> => {
     if (args.cursor !== undefined) throw new BridgeError('cursor cannot be combined with machine "all". Page through one machine at a time.');
     const targets = router?.targets() ?? [];
     const results = await Promise.all(
@@ -167,12 +181,23 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
       const updated = (item: unknown) => (isRecord(item) && typeof item.updatedAt === 'string' ? item.updatedAt : '');
       items = items.sort((a, b) => updated(b).localeCompare(updated(a))).slice(0, typeof args.limit === 'number' ? args.limit : 20);
     }
+    let summary: Record<string, number> | undefined;
+    if (field === 'agents') {
+      const order = ['needsAnswer', 'working', 'queued', 'failed', 'stopped', 'idle', 'unknown'];
+      const state = (item: unknown) => (isRecord(item) && typeof item.state === 'string' ? item.state : 'unknown');
+      const updated = (item: unknown) => (isRecord(item) && typeof item.updatedAt === 'string' ? item.updatedAt : '');
+      items = items
+        .sort((a, b) => order.indexOf(state(a)) - order.indexOf(state(b)) || updated(b).localeCompare(updated(a)))
+        .slice(0, typeof args.limit === 'number' ? args.limit : 20);
+      summary = Object.fromEntries(order.map((value) => [value, items.filter((item) => state(item) === value).length]));
+    }
     return {
       machines: results.map((result) =>
         result.ok
           ? { machine: result.machine, ok: true, nextCursor: isRecord(result.value) ? (result.value.nextCursor ?? null) : null }
           : { machine: result.machine, ok: false, error: result.error },
       ),
+      ...(summary ? { summary } : {}),
       [field]: items,
     };
   };
@@ -185,7 +210,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     typedHandler: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>,
   ): void => {
     const handler: Handler = (args) => typedHandler(args as z.infer<z.ZodObject<S>>);
-    const defaultMachine = name === 'list_projects' || name === 'list_models' || name === 'create_chat' ? newChatMachine : undefined;
+    const defaultMachine = options.defaultMachine ?? (name === 'list_projects' || name === 'list_models' || name === 'create_chat' ? newChatMachine : undefined);
     const machineArgument = z
       .string()
       .optional()
@@ -195,9 +220,10 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
       try {
         if (!routed || !router) return ok(await handler(rawArgs));
         const { machine, ...args } = rawArgs;
-        const requested = typeof machine === 'string' ? machine.trim().toLowerCase() : undefined;
+        const requested = typeof machine === 'string' && machine.trim() ? machine.trim().toLowerCase() : options.all && defaultMachine === 'all' ? 'all' : undefined;
         if (options.all && requested === 'all') return ok(await gatherAll(name, args, options.all, handler));
-        const chat = typeof args.chatId === 'string' ? args.chatId : null;
+        const firstChat = Array.isArray(args.chatIds) ? args.chatIds[0] : undefined;
+        const chat = typeof args.chatId === 'string' ? args.chatId : typeof firstChat === 'string' ? firstChat : null;
         const runOn = async (target: Target): Promise<unknown> => {
           const value =
             target.kind === 'local' ? await handler(args) : await forward(name, target, args, !options.control).catch((error: unknown) => {
@@ -326,7 +352,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     {
       title: 'Get chat status',
       description:
-        'Reports whether a chat is running, where it runs (app window, bridge, the shared Codex engine, or stored only), its current model settings, pending approvals, queued messages, and the latest assistant message.',
+        "Reports whether a chat is running and since when, where it runs (app window, bridge, the shared Codex engine, or stored only), its model settings, pending approvals, queued messages, how full its context window is, and the latest assistant message.",
       inputSchema: { chatId },
       annotations: readOnly,
     },
@@ -347,6 +373,55 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     },
     { control: false },
     async ({ chatId: id, timeoutSeconds }) => bridge.waitForChat(id, (timeoutSeconds ?? 60) * 1000),
+  );
+
+  register(
+    'wait_for_chats',
+    {
+      title: 'Wait for chats',
+      description:
+        'Waits until one (mode any, the default) or every (mode all) of several chats has stopped running and has nothing queued, then returns their status and latest messages. Use it to follow several agents at once.',
+      inputSchema: {
+        chatIds: z.array(z.string().min(1)).min(1).max(20).describe('Chat ids, all on the same Mac.'),
+        mode: z.enum(['any', 'all']).optional().describe('Default any: return as soon as one chat is done.'),
+        timeoutSeconds: z.number().int().min(1).max(300).optional().describe('Default 60. Call again if timedOut is true.'),
+      },
+      annotations: readOnly,
+    },
+    { control: false },
+    async ({ chatIds, mode, timeoutSeconds }) => bridge.waitForChats(chatIds, mode ?? 'any', (timeoutSeconds ?? 60) * 1000),
+  );
+
+  register(
+    'overview',
+    {
+      title: 'Overview of agents',
+      description:
+        'One call to see what every agent is doing: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with model, how long they have been running, their last message, and how full their context is. Without machine it covers every Mac.',
+      inputSchema: {
+        hours: z.number().min(0).max(168).optional().describe('Also include chats active in the last hours. Default 6.'),
+        limit: z.number().int().min(1).max(50).optional().describe('Default 20.'),
+      },
+      annotations: readOnly,
+    },
+    { control: false, all: 'agents', defaultMachine: 'all' },
+    async (args) => bridge.overview(args),
+  );
+
+  register(
+    'get_usage',
+    {
+      title: 'Get usage',
+      description:
+        "Shows the capacity left before heavy work: the Codex account's limits with reset times and credits, and the quota of each account OpenCodex rotates between (Anthropic and OpenAI, including per-model weekly limits). Pass chatId to add that chat's context use and estimated cost. summary gives one line per account.",
+      inputSchema: {
+        chatId: chatId.optional(),
+        refresh: z.boolean().optional().describe('Ask the providers for fresh quotas instead of the last cached values (slower).'),
+      },
+      annotations: readOnly,
+    },
+    { control: false, defaultMachine: newChatMachine },
+    async ({ chatId: id, refresh }) => bridge.getUsage({ chatId: id, refresh }),
   );
 
   register(

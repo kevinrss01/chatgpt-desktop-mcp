@@ -3,7 +3,7 @@ import { AppServerClient } from './appServer.js';
 import { DesktopBridge } from './bridge.js';
 import { DesktopApp } from './desktop.js';
 import { DesktopIpcClient } from './ipc.js';
-import { appServerDaemonSocketPath, defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
+import { appServerDaemonSocketPath, configDir, defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
 export function packageVersion() {
     try {
         const raw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -30,6 +30,7 @@ export function createRuntime(options = {}) {
         sandbox: options.sandbox,
         approvalPolicy: options.approvalPolicy,
         daemon: options.daemon,
+        stateDir: configDir(),
     });
     return {
         bridge,
