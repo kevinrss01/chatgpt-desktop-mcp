@@ -4,6 +4,8 @@ An MCP server that lets other agents work with the Codex chats in the **ChatGPT 
 
 New chats and follow-ups run inside the desktop app by default, with the model, effort, and speed you asked for, so you can watch them and type in them without the “This is open in another app” lock.
 
+It also works with **OpenCodex**, an optional local proxy that lets Codex use several subscriptions (for example Anthropic Claude and OpenAI accounts) and rotates between them. When OpenCodex is installed, the tools show which provider and account serve each chat, every account's quota, how OpenCodex rotates them, and what was spent, and an agent can pick the active account. Without OpenCodex everything else works the same. See [OpenCodex](#opencodex-optional).
+
 > **Unofficial.** Not affiliated with OpenAI. It combines the Codex app-server protocol with the desktop app's `codex://` links (and, on app versions before 26.1120, its internal IPC channel). These can change when the app updates. Run `chatgpt-desktop-mcp doctor` after updating the app.
 
 ## How it works
@@ -66,8 +68,8 @@ Every request needs `Authorization: Bearer <token>`. Tokens have one of two scop
 
 | Scope | Tools |
 | --- | --- |
-| `read` | `list_models`, `list_projects`, `list_chats`, `read_chat`, `get_chat_status`, `wait_for_chat`, `list_pending_requests` |
-| `control` | Everything in `read`, plus `create_chat`, `send_message`, `interrupt_chat`, `rename_chat`, `archive_chat`, `respond_to_request` |
+| `read` | `list_machines`, `list_models`, `list_projects`, `list_chats`, `read_chat`, `get_chat_status`, `wait_for_chat`, `wait_for_chats`, `overview`, `get_usage`, `list_pending_requests` |
+| `control` | Everything in `read`, plus `create_chat`, `send_message`, `interrupt_chat`, `rename_chat`, `archive_chat`, `respond_to_request`, `switch_account` |
 
 Manage tokens with `chatgpt-desktop-mcp token list` and `chatgpt-desktop-mcp token revoke <id-or-name>`.
 
@@ -119,25 +121,59 @@ To try tools from a terminal: `CDM_URL=http://127.0.0.1:8723/mcp CDM_TOKEN=... n
 
 | Tool | What it does |
 | --- | --- |
-| `list_machines` | The Macs this endpoint can reach, whether each is available, and its access level. See [Several Macs](#several-macs-behind-one-endpoint). |
-| `list_models` | Models available to the app with their reasoning efforts and speed tiers. |
+| `list_machines` | The Macs this endpoint can reach, whether each is available, its access level, and its OpenCodex state. See [Several Macs](#several-macs-behind-one-endpoint). |
+| `list_models` | Models Codex can use, with their reasoning efforts and speed tiers. Each model names its `provider` (`openai`, `anthropic`, …) and `via`: `opencodex` when OpenCodex serves it, `codex` for the Codex sign-in. With OpenCodex, `providers` shows each provider's accounts, how many can take work, and the active one. |
 | `list_projects` | Projects saved in the app, plus folders used by recent chats. |
 | `list_chats` | Chats sorted by last activity; filter by project, search text, or archived state. |
 | `read_chat` | The latest turns of a chat in order: messages, plus one-line summaries of commands, edits, and tool calls. Page back with `olderCursor`. |
-| `get_chat_status` | Whether the chat is running, since when, and where (`app`, `bridge`, `daemon`, or `stored`), its model, effort, and speed, pending approvals, queued messages, how full its context window is (`context.usedPercent`), and the latest assistant message. |
+| `get_chat_status` | Whether the chat is running, since when, and where (`app`, `bridge`, `daemon`, or `stored`), its model, effort, and speed, pending approvals, queued messages, how full its context window is (`context.usedPercent`), and the latest assistant message. With OpenCodex, `openCodex` names the account and model that served its latest request, with failed requests, fallbacks, and estimated cost. |
 | `wait_for_chat` | Waits until the chat stops running (up to 300 s), then returns its status. |
 | `wait_for_chats` | Waits until one (`mode: "any"`) or every (`"all"`) of up to 20 chats is done, to follow several agents at once. |
-| `overview` | One call to see every agent: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with their model, running time, last message, and context use. Covers every Mac unless `machine` is given. |
-| `get_usage` | Capacity left: the Codex account's limits with reset times and credits, and the quota of each account OpenCodex rotates between (Anthropic and OpenAI, with per-model weekly limits). With `chatId`, also that chat's context use and estimated cost. `summary` has one line per account. |
+| `overview` | One call to see every agent: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with their model, running time, last message, context use, and, with OpenCodex, the provider and account serving them. Covers every Mac unless `machine` is given. |
+| `get_usage` | Capacity left. `summary` gives the gist in a few lines; `codexAccount` has the Codex sign-in's limits, reset times, and credits. With OpenCodex, `openCodex` tells whether it routes Codex, how it rotates accounts, and the spend over `period` (`today`, `7d`, `30d`), and `openCodexAccounts` lists every account with its quota windows, including per-model weekly limits. With `chatId`, also that chat's context use, estimated cost, and serving account. |
 | `create_chat` | Starts a chat in a project (or a new folder under `~/Documents/Codex/<date>/`, as the app does) with an optional first prompt, model, effort, speed, sandbox, and approval policy. |
 | `send_message` | Sends a follow-up. If the chat is busy, `whenBusy` chooses to reject, queue it after the current turn, steer, or interrupt. In daemon mode it queues by default, and steer and interrupt work for every chat; otherwise they only work for background runs. |
 | `interrupt_chat` | Stops the running turn. |
 | `rename_chat`, `archive_chat` | Retitle, archive, or restore a chat. |
 | `list_pending_requests`, `respond_to_request` | See and answer command, file, question, and MCP approval requests from chats the bridge runs. |
+| `switch_account` | With OpenCodex: makes one account the active one for a provider, by label or id. OpenCodex already moves on by itself near the limit, so this is for deliberate choices, such as keeping an account free. Running chats move on their next request. |
 
 **Model, effort, and speed.** `list_models` returns valid values. `speed` accepts `standard`, a tier id such as `priority` or `ultrafast`, or a tier name such as `Fast`. They are saved in the chat before the app opens it. A chat that the app currently has loaded keeps its settings; change them in the app.
 
 A typical monitoring loop: `list_chats` to see what changed, `get_chat_status` for live state, `wait_for_chat` until a run ends, then `read_chat` for the transcript.
+
+## OpenCodex (optional)
+
+OpenCodex is a local proxy in front of Codex. It injects its address in `~/.codex/config.toml`, so Codex sends every model request through it. OpenCodex then serves models from several providers and spreads requests over several accounts of each provider, moving to another account when one nears its limit. The bridge does not need it, and it never changes how chats are created, queued, or run. When OpenCodex is installed, the bridge reads it through its CLI, `ocx`, and the tools show what it does:
+
+```mermaid
+flowchart LR
+  Agent["Agent"] --> MCP["chatgpt-desktop-mcp"]
+  MCP -->|"chats"| Engine["Codex engine"]
+  Engine -->|"model requests"| OCX["OpenCodex proxy"]
+  OCX --> A1["Anthropic account 1"]
+  OCX --> A2["Anthropic account 2"]
+  OCX --> O1["OpenAI account"]
+  MCP -.->|"ocx: accounts, quotas, request log, spend, switch"| OCX
+```
+
+| Question an agent asks | Where the answer is |
+| --- | --- |
+| Does OpenCodex serve this Mac's chats? | `get_usage` → `openCodex.routesCodex` and `problem`; `list_machines` → `openCodex` for every Mac |
+| Which provider serves a model? | `list_models` → `provider` and `via` for each model |
+| Which account serves this chat, did it fail over, what did it cost? | `get_chat_status` → `openCodex`; `overview` → `provider` and `account` for every agent |
+| How much quota is left on each account, and which ones can take work? | `get_usage` → `summary` and `openCodexAccounts` (`usable`, quota windows, per-model weekly limits) |
+| How does OpenCodex pick and switch accounts? | `get_usage` → `openCodex.rotation` (strategy and switch threshold) |
+| How much was spent? | `get_usage` → `openCodex.spend`, by provider and top models, for `today`, `7d`, or `30d` |
+| Use another account now | `switch_account` (control tokens) |
+
+How it works and what to expect:
+
+- **Detection.** The bridge looks for `ocx` in `/Applications/OpenCodex.app/Contents/MacOS/`, `~/.opencodex-desktop/bin/`, `/opt/homebrew/bin/`, `/usr/local/bin/`, and `~/.local/bin/`. Set `CHATGPT_DESKTOP_MCP_OPENCODEX=off` to ignore OpenCodex, or to the path of `ocx` if it lives elsewhere. Set it before `service install` so the background server uses it. When OpenCodex is missing, `get_usage` says so in its summary, `list_models` reports `via: "codex"`, and `switch_account` explains that there is nothing to switch.
+- **Matching chats to accounts.** OpenCodex logs each request with a hash of the Codex chat id and a tag of the account that served it. The bridge matches both, so it names the account without reading any email address. Accounts appear under the labels OpenCodex shows: an alias you set, or a masked email. OpenCodex keeps only its most recent requests, so a chat that has been quiet for a long time may show no account.
+- **Freshness.** Quotas, rotation, and spend are cached for 30 seconds to 5 minutes, and request logs for 15 seconds, so dashboards stay cheap. Pass `refresh: true` to `get_usage` to ask the providers for fresh quotas.
+- **Several Macs.** Each Mac reports its own OpenCodex. Pass `machine` to `get_usage` or `switch_account` to read or change another Mac's accounts.
+- **Compatibility.** The bridge reads the JSON output of `ocx` (tested with OpenCodex 2.100). If a future version changes it, the OpenCodex fields go missing and every other tool keeps working.
 
 ## Exposing it safely
 
@@ -204,7 +240,7 @@ Install saves its settings in `~/.config/chatgpt-desktop-mcp/service.json`. Runn
 | `--sandbox`, `--approval-policy`, `--workspace-root`, `--codex-bin`, `--allow-origin` | your Codex settings | Passed to the background server, as with `serve`. |
 | `--reset` | | Ignore the saved settings and start from the defaults. |
 
-If you set `CHATGPT_DESKTOP_MCP_CONFIG_DIR`, `CODEX_HOME`, or `CHATGPT_DESKTOP_MCP_CODEX_BIN` when running install, the background agents use the same values. Each macOS user can run one service.
+If you set `CHATGPT_DESKTOP_MCP_CONFIG_DIR`, `CODEX_HOME`, `CHATGPT_DESKTOP_MCP_CODEX_BIN`, `CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE`, or `CHATGPT_DESKTOP_MCP_OPENCODEX` when running install, the background agents use the same values. Each macOS user can run one service.
 
 ### What runs in the background
 
@@ -253,8 +289,8 @@ chatgpt-desktop-mcp machine list
 ```
 
 ```text
-laptop           available   this Mac, control access, ChatGPT app open, v0.3.0
-mini             available   https://mini-mcp.example.com/mcp, control access, ChatGPT app closed, v0.3.0, 180 ms
+laptop           available   this Mac, control access, ChatGPT app open, v0.8.0, OpenCodex not installed
+mini             available   https://mini-mcp.example.com/mcp, control access, ChatGPT app closed, v0.8.0, OpenCodex v2.100.12, proxy running, routes Codex, 180 ms
 ```
 
 Agents then pass `machine` to any tool:
@@ -266,7 +302,7 @@ Agents then pass `machine` to any tool:
 | `auto` | The first available Mac in the order shown by `machine list`; change it with `machine prefer <name>` |
 | `all` | Every Mac, for `list_chats` and `list_pending_requests`; results are merged and each item names its machine |
 
-Results from a routed call include `machine`, so the agent knows where a chat lives. `list_machines` reports, for each Mac, whether it answers, whether the endpoint can control it or only read it, its version, and whether its ChatGPT app is open for live control.
+Results from a routed call include `machine`, so the agent knows where a chat lives. `list_machines` reports, for each Mac, whether it answers, whether the endpoint can control it or only read it, its version, whether its ChatGPT app is open for live control, and whether OpenCodex routes its Codex.
 
 Tools that take a `chatId` find the chat by themselves when `machine` is omitted: they go to the Mac where the chat was created or last seen, and otherwise try each reachable Mac in turn. Set `CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE` (for example `auto`) when installing the service to choose where `create_chat`, `list_projects`, and `list_models` go when `machine` is omitted. Both `effort` and `reasoningEffort` are accepted.
 
@@ -308,7 +344,7 @@ npm run build     # rebuild dist/ and commit it with your change
 node dist/cli.js serve --verbose
 ```
 
-The tests cover machine routing between two in-process servers, the IPC framing and a fake desktop router, token storage, model option resolution, history formatting, live-state parsing, and HTTP authentication and scopes through a real MCP client.
+The tests cover machine routing between two in-process servers, the IPC framing and a fake desktop router, the shared Codex engine and its message queue, the OpenCodex integration against a fake `ocx` (and the same tools without it), token storage, model option resolution, history formatting, live-state parsing, and HTTP authentication and scopes through a real MCP client.
 
 ## License
 

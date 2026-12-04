@@ -10,7 +10,7 @@ import { startHttpServer, type RunningHttpServer } from '../src/http.js';
 import { createMcpServer } from '../src/tools.js';
 
 const fakeBridge = {
-  listModels: async () => [{ id: 'gpt-test' }],
+  listModelsWithRouting: async () => ({ models: [{ id: 'gpt-test' }] }),
   createChat: async () => ({ chatId: 'c1' }),
 } as unknown as DesktopBridge;
 

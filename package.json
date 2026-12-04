@@ -1,7 +1,7 @@
 {
   "name": "chatgpt-desktop-mcp",
-  "version": "0.7.1",
-  "description": "MCP server that lets other agents list, read, start, and steer Codex chats in the ChatGPT desktop app on macOS.",
+  "version": "0.8.0",
+  "description": "MCP server that lets other agents list, read, start, and steer Codex chats in the ChatGPT desktop app on macOS, with optional OpenCodex multi-account visibility.",
   "type": "module",
   "bin": {
     "chatgpt-desktop-mcp": "dist/cli.js"
@@ -26,7 +26,8 @@
     "chatgpt",
     "codex",
     "desktop",
-    "agents"
+    "agents",
+    "opencodex"
   ],
   "license": "MIT",
   "repository": {

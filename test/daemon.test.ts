@@ -10,6 +10,7 @@ import { DesktopBridge, type BridgeOptions } from '../src/bridge.js';
 import type { DesktopApp } from '../src/desktop.js';
 import { createMcpServer } from '../src/tools.js';
 import { readContextUsage } from '../src/usage.js';
+import { fakeOpenCodex } from './fakeOpenCodex.js';
 
 /**
  * A codex app-server daemon shared with Codex apps over SSH or Remote. A turn may be
@@ -225,24 +226,43 @@ describe('daemon mode', () => {
     await expect(bridge.waitForChats(['missing'], 'any', 100)).rejects.toThrow(/not found/);
   });
 
-  it('reports account limits and OpenCodex quotas in one call', async () => {
-    const cli = join(mkdtempSync(join(tmpdir(), 'cdm-ocx-')), 'ocx');
-    writeFileSync(cli, '');
-    const commandRunner = vi.fn(async (_command: string, args: string[]) =>
-      JSON.stringify({
-        accounts:
-          args[2] === 'anthropic'
-            ? [{ provider: 'anthropic', label: 'Copyfy', email: 'hidden@example.com', plan: 'max_5x', active: true, health: 'Healthy', quota: { fiveHourPercent: 69, fiveHourResetAt: Date.now() + 3_600_000, weeklyPercent: 39, displayWindows: [{ label: 'Fable', percent: 7 }] } }]
-            : [],
-      }),
-    );
-    const { bridge } = makeDaemonBridge({ commandRunner, openCodexCli: cli });
+  it('reports account limits, OpenCodex accounts, rotation, and spend in one call', async () => {
+    const { bridge } = makeDaemonBridge({ openCodex: fakeOpenCodex().openCodex });
     const usage = await bridge.getUsage({});
     expect(usage.summary).toEqual([
+      'OpenCodex 2.100.12 routes every Codex chat on this Mac through 4 accounts (openai, anthropic).',
+      'Rotation: anthropic: picks the account with the most quota left, moving on at 90% of the 5-hour window.',
+      'Spend through OpenCodex today: 185 requests, about $37.07 (anthropic $36.85, openai $0.22).',
       expect.stringMatching(/^Codex pro: weekly 14% \(resets in (59m|1h 0m)\); 226 credits left\.$/),
+      expect.stringMatching(/^openai pro \(pro, active\): weekly 15%/),
       expect.stringMatching(/^anthropic Copyfy \(max_5x, active\): 5h 69% .*weekly 39%.*weekly Fable 7%/),
+      'anthropic s***e@example.com (max_20x): 5h 5%, weekly 4%.',
+      'anthropic Spare (max_5x, Refresh failed, needs sign-in again): no usage reported.',
     ]);
-    expect(JSON.stringify(usage)).not.toContain('hidden@example.com');
+    expect(usage.openCodex).toMatchObject({ routesCodex: true, providers: { anthropic: '3 accounts, 2 usable; active Copyfy: 5h 69%, weekly 39%' } });
+    expect(JSON.stringify(usage)).not.toMatch(/hidden@example\.com|secret@example\.com/);
+  });
+
+  it('shows which OpenCodex account serves each chat and model', async () => {
+    const { bridge } = makeDaemonBridge({ openCodex: fakeOpenCodex().openCodex });
+    await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ openCodex: { provider: 'anthropic', account: 'Copyfy', recent: { failed: 1, failovers: 1, estimatedCostUsd: 0.75 } } });
+    const { agents } = await bridge.overview({});
+    expect(agents.find((agent) => agent.chatId === 'busy-chat')).toMatchObject({ provider: 'openai', account: 'pro' });
+    await expect(bridge.listModelsWithRouting()).resolves.toMatchObject({
+      routing: expect.stringMatching(/^OpenCodex 2\.100\.12 serves every model/),
+      providers: { openai: '1 account, 1 usable; active pro: weekly 15%' },
+      models: [{ id: 'gpt-test', provider: 'openai', via: 'opencodex' }],
+    });
+  });
+
+  it('works the same without OpenCodex', async () => {
+    const { bridge } = makeDaemonBridge();
+    const usage = await bridge.getUsage({});
+    expect(usage.summary).toEqual(['OpenCodex is not installed on this Mac: chats use the Codex sign-in only.', expect.stringMatching(/^Codex pro: weekly 14%/)]);
+    expect(usage.openCodex).toEqual({ installed: false });
+    await expect(bridge.getChatStatus('chat-1')).resolves.not.toHaveProperty('openCodex');
+    await expect(bridge.listModelsWithRouting()).resolves.toMatchObject({ models: [{ id: 'gpt-test', provider: 'openai', via: 'codex' }] });
+    await expect(bridge.switchAccount('anthropic', 'Copyfy')).rejects.toThrow(/not installed/);
   });
 });
 
@@ -277,5 +297,13 @@ describe('daemon tools', () => {
     await client.callTool({ name: 'create_chat', arguments: { prompt: 'Hi', reasoningEffort: 'low' } });
     expect(createChat).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Hi', effort: 'low' }));
     expect(createChat.mock.calls[0]?.[0]).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('describes OpenCodex only on a Mac that has it', async () => {
+    const withOpenCodex = await connect({ runsInDaemon: true, openCodex: fakeOpenCodex().openCodex } as unknown as DesktopBridge);
+    expect(withOpenCodex.getInstructions()).toMatch(/OpenCodex runs on this Mac/);
+    expect((await withOpenCodex.listTools()).tools.map((tool) => tool.name)).toContain('switch_account');
+    const without = await connect({ runsInDaemon: true, openCodex: null } as unknown as DesktopBridge);
+    expect(without.getInstructions()).not.toMatch(/OpenCodex/);
   });
 });

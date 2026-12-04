@@ -170,12 +170,15 @@ export interface MachineStatus {
   liveAppControl: boolean | null;
   hostname: string | null;
   latencyMs: number | null;
+  /** OpenCodex on that Mac, for example "v2.100.12, proxy running, routes Codex", or "not installed". */
+  openCodex: string | null;
   error: string | null;
 }
 
 export interface LocalStatusSource {
   version: string;
   liveAppControl(): boolean;
+  openCodex?(): Promise<string>;
 }
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -255,6 +258,7 @@ class RemoteMachine {
       liveAppControl: null,
       hostname: null,
       latencyMs: null,
+      openCodex: null,
       error: null,
     };
     try {
@@ -269,6 +273,7 @@ class RemoteMachine {
       base.version = typeof self.version === 'string' ? self.version : null;
       base.liveAppControl = typeof self.liveAppControl === 'boolean' ? self.liveAppControl : null;
       base.hostname = typeof self.hostname === 'string' ? self.hostname : null;
+      base.openCodex = typeof self.openCodex === 'string' ? self.openCodex : null;
     } catch (error) {
       base.error = describeError(error);
     }
@@ -319,7 +324,8 @@ export class MachineRouter {
     return created;
   }
 
-  localStatus(access: 'control' | 'read'): MachineStatus {
+  async localStatus(access: 'control' | 'read'): Promise<MachineStatus> {
+    const openCodex = this.local.openCodex ? await this.local.openCodex().catch(() => null) : null;
     return {
       name: this.localName(),
       local: true,
@@ -329,6 +335,7 @@ export class MachineRouter {
       liveAppControl: this.local.liveAppControl(),
       hostname: hostname(),
       latencyMs: 0,
+      openCodex,
       error: null,
     };
   }

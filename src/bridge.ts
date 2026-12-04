@@ -10,7 +10,8 @@ import { IpcRequestError } from './ipc.js';
 import { log } from './log.js';
 import { globalStatePath } from './paths.js';
 import { BridgeError, asArray, asString, errorMessage, isRecord, sleep, truncate } from './util.js';
-import { formatCodexLimits, openCodexAccounts, readContextUsage, usageSummary, type CommandRunner, type ContextUsage } from './usage.js';
+import { describeOpenCodex, describePolicy, OpenCodex, type ChatRouting, type ModelRoute, type OpenCodexAccount, type Spend } from './opencodex.js';
+import { formatCodexLimits, readContextUsage, usageSummary, type CommandRunner, type ContextUsage } from './usage.js';
 
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type ApprovalPolicy = 'untrusted' | 'on-request' | 'never';
@@ -75,7 +76,11 @@ export interface BridgeOptions {
   daemonQueueNudgeMs?: number;
   /** Folder for state that must survive a restart, such as the chats whose queue is watched. */
   stateDir?: string;
-  /** Runs the OpenCodex CLI for account quotas; replaced in tests. */
+  /**
+   * OpenCodex on this Mac, from OpenCodex.detect(); null or omitted runs without it.
+   * Tests may pass openCodexCli and commandRunner instead.
+   */
+  openCodex?: OpenCodex | null;
   commandRunner?: CommandRunner;
   openCodexCli?: string;
   /**
@@ -156,6 +161,8 @@ export interface ChatStatus {
   waitingFor?: string[];
   /** How much of the model's context window the latest request used. */
   context?: ContextUsage | null;
+  /** Which OpenCodex account and model served the chat, with its recent errors and cost. */
+  openCodex?: ChatRouting;
   note?: string;
 }
 
@@ -183,6 +190,36 @@ export interface AgentEntry {
   queuedMessages?: number;
   pendingRequests?: number;
   waitingFor?: string[];
+  /** Provider and OpenCodex account that served the chat's latest request. */
+  provider?: string | null;
+  account?: string | null;
+}
+
+/** Provider of a Codex model id: "anthropic/claude-…" is anthropic, a bare id is an OpenAI model. */
+function providerOf(modelId: string): string {
+  return modelId.includes('/') ? (modelId.split('/')[0] ?? 'openai') : 'openai';
+}
+
+function dollars(amount: number | null): string {
+  return amount === null ? 'unpriced' : `$${amount.toFixed(2)}`;
+}
+
+function spendLine(spend: Spend): string {
+  const period = spend.period === 'today' ? 'today' : `over the last ${spend.period}`;
+  const providers = spend.byProvider.filter((row) => row.requests > 0).map((row) => `${row.provider} ${dollars(row.estimatedCostUsd)}`);
+  return `Spend through OpenCodex ${period}: ${spend.requests} requests, about ${dollars(spend.estimatedCostUsd)}${providers.length > 0 ? ` (${providers.join(', ')})` : ''}.`;
+}
+
+/** One line per provider: how many accounts, how many can take work, and the active one. */
+function providerHeadroom(accounts: OpenCodexAccount[]): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const provider of [...new Set(accounts.map((account) => account.provider))]) {
+    const mine = accounts.filter((account) => account.provider === provider);
+    const active = mine.find((account) => account.active);
+    const windows = active?.windows.filter((window) => !window.window.startsWith('weekly ')).map((window) => `${window.window} ${window.usedPercent}%`) ?? [];
+    result[provider] = `${mine.length} account${mine.length === 1 ? '' : 's'}, ${mine.filter((account) => account.usable).length} usable${active ? `; active ${active.label}${windows.length > 0 ? `: ${windows.join(', ')}` : ''}` : ''}`;
+  }
+  return result;
 }
 
 /** Runs at most limit tasks at a time, keeping the order of the input. */
@@ -320,6 +357,8 @@ export class DesktopBridge {
   private readonly watchedQueues = new Map<string, string>();
   private readonly daemonPumps = new Set<string>();
   private readonly daemonQueueErrors = new Map<string, string>();
+  /** OpenCodex on this Mac, or null when Codex talks to its providers directly. */
+  readonly openCodex: OpenCodex | null;
 
   /**
    * @param reader long-lived app-server for lists, history, and models; it never loads chats.
@@ -331,6 +370,8 @@ export class DesktopBridge {
     private readonly desktop: DesktopApp,
     private readonly options: BridgeOptions,
   ) {
+    this.openCodex =
+      options.openCodex !== undefined ? options.openCodex : options.openCodexCli ? OpenCodex.detect({ cli: options.openCodexCli, run: options.commandRunner }) : null;
     runner.on('notification', (notification: AppServerNotification) => this.onNotification(notification));
     runner.on('serverRequest', (request: AppServerRequest) => this.onServerRequest(request));
     runner.on('exit', () => this.onRunnerExit());
@@ -484,8 +525,13 @@ export class DesktopBridge {
 
   /** Status with context use, read from the end of the chat's rollout file. */
   async getChatStatus(chatId: string): Promise<ChatStatus> {
-    const [status, context] = await Promise.all([this.statusWithoutContext(chatId), this.contextFor(chatId)]);
-    return { ...status, context };
+    const [status, context, openCodex] = await Promise.all([this.statusWithoutContext(chatId), this.contextFor(chatId), this.routingFor(chatId)]);
+    return { ...status, context, ...(openCodex ? { openCodex } : {}) };
+  }
+
+  /** Which OpenCodex account served a chat; null without OpenCodex or before its first request through it. */
+  private routingFor(chatId: string): Promise<ChatRouting | null> {
+    return this.openCodex ? this.openCodex.chatRouting(chatId).catch(() => null) : Promise.resolve(null);
   }
 
   private async contextFor(chatId: string, path?: string | null): Promise<ContextUsage | null> {
@@ -608,6 +654,13 @@ export class DesktopBridge {
     const agents = (await mapLimit(candidates, 6, (chat) => this.agentEntry(chat))).sort(
       (a, b) => AGENT_STATE_ORDER.indexOf(a.state) - AGENT_STATE_ORDER.indexOf(b.state) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
     );
+    if (this.openCodex) {
+      const routes = await this.openCodex.recentRouting(agents.map((agent) => agent.chatId)).catch(() => new Map<string, { provider: string | null; account: string | null }>());
+      for (const agent of agents) {
+        const route = routes.get(agent.chatId);
+        if (route) Object.assign(agent, route);
+      }
+    }
     const summary = Object.fromEntries(AGENT_STATE_ORDER.map((state) => [state, agents.filter((agent) => agent.state === state).length])) as Record<AgentState, number>;
     return { summary, agents };
   }
@@ -681,25 +734,99 @@ export class DesktopBridge {
     }
   }
 
-  /** Capacity left: Codex account limits, the quotas of the accounts OpenCodex rotates, and optionally one chat. */
-  async getUsage(params: { chatId?: string; refresh?: boolean }): Promise<Record<string, unknown>> {
+  /**
+   * Capacity left: Codex account limits and, with OpenCodex, every account it rotates with
+   * its quotas, how it rotates, and what was spent; optionally one chat.
+   */
+  async getUsage(params: { chatId?: string; refresh?: boolean; period?: 'today' | '7d' | '30d' }): Promise<Record<string, unknown>> {
     const [codex, openCodex, chat] = await Promise.all([
       this.reader
         .request<unknown>('account/rateLimits/read', { excludeResetCreditDetails: true })
         .then((response) => formatCodexLimits(response))
         .catch((error: unknown) => ({ error: errorMessage(error) })),
-      openCodexAccounts(params.refresh ?? false, this.options.commandRunner, this.options.openCodexCli).catch((error: unknown) => ({
-        accounts: [],
-        error: errorMessage(error),
-      })),
+      this.openCodex ? this.openCodexUsage(this.openCodex, params.refresh ?? false, params.period ?? 'today') : Promise.resolve(null),
       params.chatId ? this.chatUsage(params.chatId) : Promise.resolve(null),
     ]);
     return {
-      summary: usageSummary(codex, openCodex?.accounts ?? []),
+      summary: [...(openCodex?.summary ?? ['OpenCodex is not installed on this Mac: chats use the Codex sign-in only.']), ...usageSummary(codex, openCodex?.accounts ?? [])],
       codexAccount: codex,
-      ...(openCodex ? { openCodexAccounts: openCodex.accounts, ...(openCodex.error ? { openCodexError: openCodex.error } : {}) } : {}),
+      openCodex: openCodex ? openCodex.details : { installed: false },
+      ...(openCodex ? { openCodexAccounts: openCodex.accounts } : {}),
       ...(chat ? { chat } : {}),
     };
+  }
+
+  private async openCodexUsage(
+    openCodex: OpenCodex,
+    refresh: boolean,
+    period: 'today' | '7d' | '30d',
+  ): Promise<{ summary: string[]; details: Record<string, unknown>; accounts: OpenCodexAccount[] }> {
+    const [status, accounts, spend] = await Promise.all([
+      openCodex.status(),
+      openCodex.accounts(refresh).catch((error: unknown) => new Error(errorMessage(error).split('\n')[0])),
+      openCodex.spend(period).catch(() => null),
+    ]);
+    const list = Array.isArray(accounts) ? accounts : [];
+    const rotation = await openCodex.policies(list);
+    const version = status.version ? `OpenCodex ${status.version}` : 'OpenCodex';
+    const providers = [...new Set(list.map((account) => account.provider))];
+    const summary = [
+      status.problem
+        ? `${version}: ${status.problem}`
+        : `${version} routes every Codex chat on this Mac through ${list.length} accounts (${providers.join(', ') || 'none listed'}).`,
+      ...(rotation.length > 0 ? [`Rotation: ${rotation.map(describePolicy).join('; ')}.`] : []),
+      ...(spend ? [spendLine(spend)] : []),
+    ];
+    return {
+      summary,
+      accounts: list,
+      details: {
+        ...status,
+        providers: providerHeadroom(list),
+        rotation,
+        ...(spend ? { spend } : {}),
+        ...(accounts instanceof Error ? { accountsError: accounts.message } : {}),
+      },
+    };
+  }
+
+  /** Models with their provider, whether OpenCodex serves them, and what serves them. */
+  async listModelsWithRouting(refresh = false): Promise<{ routing: string; providers?: Record<string, string>; models: Array<ModelInfo & ModelRoute> }> {
+    const models = await this.listModels(refresh);
+    if (!this.openCodex) {
+      return {
+        routing: 'Codex sign-in only: OpenCodex is not installed on this Mac.',
+        models: models.map((model) => ({ ...model, provider: providerOf(model.id), via: 'codex' as const })),
+      };
+    }
+    const [status, routes, accounts] = await Promise.all([
+      this.openCodex.status(),
+      this.openCodex.modelRoutes(models.map((model) => model.id)),
+      this.openCodex.accounts().catch(() => [] as OpenCodexAccount[]),
+    ]);
+    return {
+      routing: status.problem ?? `OpenCodex${status.version ? ` ${status.version}` : ''} serves every model below and picks the account for each request; switch_account changes the active one.`,
+      providers: providerHeadroom(accounts),
+      models: models.map((model) => ({ ...model, ...(routes.get(model.id) ?? { provider: providerOf(model.id), via: 'codex' as const }) })),
+    };
+  }
+
+  /** Makes an OpenCodex account the active one for its provider. */
+  async switchAccount(provider: string, account: string): Promise<Record<string, unknown>> {
+    if (!this.openCodex) throw new BridgeError('OpenCodex is not installed on this Mac, so chats use the Codex sign-in and there is no account to switch.');
+    const [result, policies] = await Promise.all([this.openCodex.switchAccount(provider, account), this.openCodex.accounts().then((list) => this.openCodex?.policies(list) ?? [])]);
+    const policy = policies.find((entry) => entry.provider === result.provider);
+    return {
+      ...result,
+      note:
+        'Running chats move to this account on their next request; requests already in flight finish on their account.' +
+        (policy?.enabled && policy.switchAtPercent !== null ? ` OpenCodex still moves on by itself at ${policy.switchAtPercent}% usage.` : ''),
+    };
+  }
+
+  /** One line about OpenCodex for list_machines. */
+  openCodexSummary(): Promise<string> {
+    return describeOpenCodex(this.openCodex);
   }
 
   private async chatUsage(chatId: string): Promise<Record<string, unknown>> {
@@ -718,6 +845,7 @@ export class DesktopBridge {
       ...(estimate
         ? { estimatedCredits: fromMicros(estimate.estimatedUsageCreditsMicros), estimatedUsd: fromMicros(estimate.estimatedUsageUsdMicros ?? estimate.nativeUsageUsdMicros) }
         : {}),
+      ...(await this.routingFor(chatId).then((openCodex) => (openCodex ? { openCodex } : {}))),
     };
   }
 

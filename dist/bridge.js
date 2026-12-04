@@ -9,7 +9,8 @@ import { IpcRequestError } from './ipc.js';
 import { log } from './log.js';
 import { globalStatePath } from './paths.js';
 import { BridgeError, asArray, asString, errorMessage, isRecord, sleep, truncate } from './util.js';
-import { formatCodexLimits, openCodexAccounts, readContextUsage, usageSummary } from './usage.js';
+import { describeOpenCodex, describePolicy, OpenCodex } from './opencodex.js';
+import { formatCodexLimits, readContextUsage, usageSummary } from './usage.js';
 /** Desktop chats are tagged "vscode" by app-server; CLI and app-server chats are user-facing too. */
 const USER_SOURCE_KINDS = ['vscode', 'cli', 'appServer'];
 const ALL_SOURCE_KINDS = [
@@ -53,6 +54,29 @@ const MISSING_CHAT = /not loaded|not found|no rollout|unknown (thread|chat)/i;
 const DAEMON_START_GRACE_MS = 60_000;
 const APP_LIVE_CONTROL_REMOVED = 'The ChatGPT app (26.1120 and later) no longer lets other processes steer or interrupt a turn it is running.';
 const AGENT_STATE_ORDER = ['needsAnswer', 'working', 'queued', 'failed', 'stopped', 'idle', 'unknown'];
+/** Provider of a Codex model id: "anthropic/claude-…" is anthropic, a bare id is an OpenAI model. */
+function providerOf(modelId) {
+    return modelId.includes('/') ? (modelId.split('/')[0] ?? 'openai') : 'openai';
+}
+function dollars(amount) {
+    return amount === null ? 'unpriced' : `$${amount.toFixed(2)}`;
+}
+function spendLine(spend) {
+    const period = spend.period === 'today' ? 'today' : `over the last ${spend.period}`;
+    const providers = spend.byProvider.filter((row) => row.requests > 0).map((row) => `${row.provider} ${dollars(row.estimatedCostUsd)}`);
+    return `Spend through OpenCodex ${period}: ${spend.requests} requests, about ${dollars(spend.estimatedCostUsd)}${providers.length > 0 ? ` (${providers.join(', ')})` : ''}.`;
+}
+/** One line per provider: how many accounts, how many can take work, and the active one. */
+function providerHeadroom(accounts) {
+    const result = {};
+    for (const provider of [...new Set(accounts.map((account) => account.provider))]) {
+        const mine = accounts.filter((account) => account.provider === provider);
+        const active = mine.find((account) => account.active);
+        const windows = active?.windows.filter((window) => !window.window.startsWith('weekly ')).map((window) => `${window.window} ${window.usedPercent}%`) ?? [];
+        result[provider] = `${mine.length} account${mine.length === 1 ? '' : 's'}, ${mine.filter((account) => account.usable).length} usable${active ? `; active ${active.label}${windows.length > 0 ? `: ${windows.join(', ')}` : ''}` : ''}`;
+    }
+    return result;
+}
 /** Runs at most limit tasks at a time, keeping the order of the input. */
 async function mapLimit(items, limit, task) {
     const results = new Array(items.length);
@@ -140,6 +164,8 @@ export class DesktopBridge {
     watchedQueues = new Map();
     daemonPumps = new Set();
     daemonQueueErrors = new Map();
+    /** OpenCodex on this Mac, or null when Codex talks to its providers directly. */
+    openCodex;
     /**
      * @param reader long-lived app-server for lists, history, and models; it never loads chats.
      * @param runner app-server that starts and runs turns; stopped when idle to release chats.
@@ -149,6 +175,8 @@ export class DesktopBridge {
         this.runner = runner;
         this.desktop = desktop;
         this.options = options;
+        this.openCodex =
+            options.openCodex !== undefined ? options.openCodex : options.openCodexCli ? OpenCodex.detect({ cli: options.openCodexCli, run: options.commandRunner }) : null;
         runner.on('notification', (notification) => this.onNotification(notification));
         runner.on('serverRequest', (request) => this.onServerRequest(request));
         runner.on('exit', () => this.onRunnerExit());
@@ -303,8 +331,12 @@ export class DesktopBridge {
     }
     /** Status with context use, read from the end of the chat's rollout file. */
     async getChatStatus(chatId) {
-        const [status, context] = await Promise.all([this.statusWithoutContext(chatId), this.contextFor(chatId)]);
-        return { ...status, context };
+        const [status, context, openCodex] = await Promise.all([this.statusWithoutContext(chatId), this.contextFor(chatId), this.routingFor(chatId)]);
+        return { ...status, context, ...(openCodex ? { openCodex } : {}) };
+    }
+    /** Which OpenCodex account served a chat; null without OpenCodex or before its first request through it. */
+    routingFor(chatId) {
+        return this.openCodex ? this.openCodex.chatRouting(chatId).catch(() => null) : Promise.resolve(null);
     }
     async contextFor(chatId, path) {
         if (path !== undefined)
@@ -425,6 +457,14 @@ export class DesktopBridge {
             .filter((chat) => chat.running === true || chat.runningViaBridge === true || (chat.updatedAt !== null && Date.parse(chat.updatedAt) >= since))
             .slice(0, limit);
         const agents = (await mapLimit(candidates, 6, (chat) => this.agentEntry(chat))).sort((a, b) => AGENT_STATE_ORDER.indexOf(a.state) - AGENT_STATE_ORDER.indexOf(b.state) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+        if (this.openCodex) {
+            const routes = await this.openCodex.recentRouting(agents.map((agent) => agent.chatId)).catch(() => new Map());
+            for (const agent of agents) {
+                const route = routes.get(agent.chatId);
+                if (route)
+                    Object.assign(agent, route);
+            }
+        }
         const summary = Object.fromEntries(AGENT_STATE_ORDER.map((state) => [state, agents.filter((agent) => agent.state === state).length]));
         return { summary, agents };
     }
@@ -493,25 +533,91 @@ export class DesktopBridge {
             await sleep(Math.min(this.options.daemon ? this.daemonPollMs() : 2_500, Math.max(0, deadline - Date.now())));
         }
     }
-    /** Capacity left: Codex account limits, the quotas of the accounts OpenCodex rotates, and optionally one chat. */
+    /**
+     * Capacity left: Codex account limits and, with OpenCodex, every account it rotates with
+     * its quotas, how it rotates, and what was spent; optionally one chat.
+     */
     async getUsage(params) {
         const [codex, openCodex, chat] = await Promise.all([
             this.reader
                 .request('account/rateLimits/read', { excludeResetCreditDetails: true })
                 .then((response) => formatCodexLimits(response))
                 .catch((error) => ({ error: errorMessage(error) })),
-            openCodexAccounts(params.refresh ?? false, this.options.commandRunner, this.options.openCodexCli).catch((error) => ({
-                accounts: [],
-                error: errorMessage(error),
-            })),
+            this.openCodex ? this.openCodexUsage(this.openCodex, params.refresh ?? false, params.period ?? 'today') : Promise.resolve(null),
             params.chatId ? this.chatUsage(params.chatId) : Promise.resolve(null),
         ]);
         return {
-            summary: usageSummary(codex, openCodex?.accounts ?? []),
+            summary: [...(openCodex?.summary ?? ['OpenCodex is not installed on this Mac: chats use the Codex sign-in only.']), ...usageSummary(codex, openCodex?.accounts ?? [])],
             codexAccount: codex,
-            ...(openCodex ? { openCodexAccounts: openCodex.accounts, ...(openCodex.error ? { openCodexError: openCodex.error } : {}) } : {}),
+            openCodex: openCodex ? openCodex.details : { installed: false },
+            ...(openCodex ? { openCodexAccounts: openCodex.accounts } : {}),
             ...(chat ? { chat } : {}),
         };
+    }
+    async openCodexUsage(openCodex, refresh, period) {
+        const [status, accounts, spend] = await Promise.all([
+            openCodex.status(),
+            openCodex.accounts(refresh).catch((error) => new Error(errorMessage(error).split('\n')[0])),
+            openCodex.spend(period).catch(() => null),
+        ]);
+        const list = Array.isArray(accounts) ? accounts : [];
+        const rotation = await openCodex.policies(list);
+        const version = status.version ? `OpenCodex ${status.version}` : 'OpenCodex';
+        const providers = [...new Set(list.map((account) => account.provider))];
+        const summary = [
+            status.problem
+                ? `${version}: ${status.problem}`
+                : `${version} routes every Codex chat on this Mac through ${list.length} accounts (${providers.join(', ') || 'none listed'}).`,
+            ...(rotation.length > 0 ? [`Rotation: ${rotation.map(describePolicy).join('; ')}.`] : []),
+            ...(spend ? [spendLine(spend)] : []),
+        ];
+        return {
+            summary,
+            accounts: list,
+            details: {
+                ...status,
+                providers: providerHeadroom(list),
+                rotation,
+                ...(spend ? { spend } : {}),
+                ...(accounts instanceof Error ? { accountsError: accounts.message } : {}),
+            },
+        };
+    }
+    /** Models with their provider, whether OpenCodex serves them, and what serves them. */
+    async listModelsWithRouting(refresh = false) {
+        const models = await this.listModels(refresh);
+        if (!this.openCodex) {
+            return {
+                routing: 'Codex sign-in only: OpenCodex is not installed on this Mac.',
+                models: models.map((model) => ({ ...model, provider: providerOf(model.id), via: 'codex' })),
+            };
+        }
+        const [status, routes, accounts] = await Promise.all([
+            this.openCodex.status(),
+            this.openCodex.modelRoutes(models.map((model) => model.id)),
+            this.openCodex.accounts().catch(() => []),
+        ]);
+        return {
+            routing: status.problem ?? `OpenCodex${status.version ? ` ${status.version}` : ''} serves every model below and picks the account for each request; switch_account changes the active one.`,
+            providers: providerHeadroom(accounts),
+            models: models.map((model) => ({ ...model, ...(routes.get(model.id) ?? { provider: providerOf(model.id), via: 'codex' }) })),
+        };
+    }
+    /** Makes an OpenCodex account the active one for its provider. */
+    async switchAccount(provider, account) {
+        if (!this.openCodex)
+            throw new BridgeError('OpenCodex is not installed on this Mac, so chats use the Codex sign-in and there is no account to switch.');
+        const [result, policies] = await Promise.all([this.openCodex.switchAccount(provider, account), this.openCodex.accounts().then((list) => this.openCodex?.policies(list) ?? [])]);
+        const policy = policies.find((entry) => entry.provider === result.provider);
+        return {
+            ...result,
+            note: 'Running chats move to this account on their next request; requests already in flight finish on their account.' +
+                (policy?.enabled && policy.switchAtPercent !== null ? ` OpenCodex still moves on by itself at ${policy.switchAtPercent}% usage.` : ''),
+        };
+    }
+    /** One line about OpenCodex for list_machines. */
+    openCodexSummary() {
+        return describeOpenCodex(this.openCodex);
     }
     async chatUsage(chatId) {
         const thread = await this.reader.request('thread/read', { threadId: chatId, includeTurns: false });
@@ -530,6 +636,7 @@ export class DesktopBridge {
             ...(estimate
                 ? { estimatedCredits: fromMicros(estimate.estimatedUsageCreditsMicros), estimatedUsd: fromMicros(estimate.estimatedUsageUsdMicros ?? estimate.nativeUsageUsdMicros) }
                 : {}),
+            ...(await this.routingFor(chatId).then((openCodex) => (openCodex ? { openCodex } : {}))),
         };
     }
     // --------------------------------------------------------------- controls

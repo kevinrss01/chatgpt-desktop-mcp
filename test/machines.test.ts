@@ -14,7 +14,7 @@ import { createMcpServer } from '../src/tools.js';
 function fakeBridge(label: string): DesktopBridge {
   let waits = 0;
   return {
-    listModels: async () => [{ id: `model-${label}` }],
+    listModelsWithRouting: async () => ({ models: [{ id: `model-${label}` }] }),
     listChats: async () => ({ chats: [{ id: `${label}-chat`, updatedAt: label === 'mini' ? '2026-10-31T10:00:00.000Z' : '2026-10-30T10:00:00.000Z' }], nextCursor: null }),
     listPendingRequests: () => [],
     getChatStatus: async (chatId: string) => {

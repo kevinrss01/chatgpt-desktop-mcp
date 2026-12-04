@@ -22,6 +22,9 @@ Use list_models to discover valid model, effort, and speed values.`;
 const AGENT_INSTRUCTIONS = `
 To manage several agents: overview shows every chat that is working, waiting for an answer, or recently active, with its last message and context use; wait_for_chats waits for several chats at once; get_usage shows the capacity left on each account before heavy work.`;
 
+const OPENCODEX_INSTRUCTIONS = `
+OpenCodex runs on this Mac: Codex sends every model request through it, and it spreads them over several subscriptions (for example Anthropic and OpenAI accounts), switching to another account when one nears its limit. list_models shows each model's provider; get_usage shows every account's quota, which one is active, how OpenCodex rotates them, and the spend; get_chat_status and overview show which account serves each chat. switch_account picks the active account by hand. Everything else works the same with or without OpenCodex.`;
+
 const MACHINE_INSTRUCTIONS = (localName: string, newChatMachine?: string) =>
   `
 This server reaches several Macs. Call list_machines to see which are available. Pass "auto" for the first available Mac. Keep follow-ups on the machine returned when the chat was created. list_chats and list_pending_requests also accept "all".` +
@@ -159,7 +162,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
   const routed = router?.hasMachines() ?? false;
   const localName = router?.localName() ?? null;
   const daemon = bridge.runsInDaemon;
-  const base = (daemon ? DAEMON_INSTRUCTIONS : INSTRUCTIONS) + AGENT_INSTRUCTIONS;
+  const base = (daemon ? DAEMON_INSTRUCTIONS : INSTRUCTIONS) + AGENT_INSTRUCTIONS + (bridge.openCodex ? OPENCODEX_INSTRUCTIONS : '');
   const instructions = routed && localName ? base + MACHINE_INSTRUCTIONS(localName, newChatMachine) : base;
   const execution = executionFor(daemon);
   const server = new McpServer({ name: SERVER_NAME, version }, { instructions });
@@ -274,13 +277,13 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
       {
         title: 'List machines',
         description:
-          'Lists the Macs this server can control, in the order machine "auto" tries them, with whether each is reachable, its access level, and whether its ChatGPT app is open for live control.',
+          'Lists the Macs this server can control, in the order machine "auto" tries them, with whether each is reachable, its access level, whether its ChatGPT app is open for live control, and whether OpenCodex routes its Codex.',
         inputSchema: { includeOthers: z.boolean().optional().describe('Default true. False reports only this Mac.') },
         annotations: readOnly,
       },
       async ({ includeOthers }) => {
         try {
-          if (includeOthers === false) return ok({ machines: [router.localStatus(scope)] });
+          if (includeOthers === false) return ok({ machines: [await router.localStatus(scope)] });
           return ok({ thisMachine: router.localName(), machines: await router.statuses(scope) });
         } catch (error) {
           return fail(error);
@@ -293,12 +296,13 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     'list_models',
     {
       title: 'List models',
-      description: 'Lists models available to the ChatGPT app, with supported reasoning efforts and speed tiers.',
+      description:
+        'Lists the models Codex can use, with supported reasoning efforts and speed tiers. Each model names its provider (openai, anthropic, …) and via: "opencodex" when OpenCodex serves it, "codex" for the Codex sign-in. With OpenCodex, providers shows how many accounts each provider has, how many can take work, and the active one.',
       inputSchema: { refresh: z.boolean().optional().describe('Bypass the five-minute cache.') },
       annotations: readOnly,
     },
     { control: false },
-    async ({ refresh }) => ({ models: await bridge.listModels(refresh ?? false) }),
+    async ({ refresh }) => bridge.listModelsWithRouting(refresh ?? false),
   );
 
   register(
@@ -358,7 +362,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     {
       title: 'Get chat status',
       description:
-        "Reports whether a chat is running and since when, where it runs (app window, bridge, the shared Codex engine, or stored only), its model settings, pending approvals, queued messages, how full its context window is, and the latest assistant message.",
+        "Reports whether a chat is running and since when, where it runs (app window, bridge, the shared Codex engine, or stored only), its model settings, pending approvals, queued messages, how full its context window is, and the latest assistant message. With OpenCodex, openCodex shows the account and model that served its latest request, failed requests, fallbacks to another account, and the estimated cost.",
       inputSchema: { chatId },
       annotations: readOnly,
     },
@@ -403,7 +407,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     {
       title: 'Overview of agents',
       description:
-        'One call to see what every agent is doing: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with model, how long they have been running, their last message, and how full their context is. Without machine it covers every Mac.',
+        'One call to see what every agent is doing: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with model, how long they have been running, their last message, how full their context is, and, with OpenCodex, the provider and account serving them. Without machine it covers every Mac.',
       inputSchema: {
         hours: z.number().min(0).max(168).optional().describe('Also include chats active in the last hours. Default 6.'),
         limit: z.number().int().min(1).max(50).optional().describe('Default 20.'),
@@ -419,15 +423,16 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     {
       title: 'Get usage',
       description:
-        "Shows the capacity left before heavy work: the Codex account's limits with reset times and credits, and the quota of each account OpenCodex rotates between (Anthropic and OpenAI, including per-model weekly limits). Pass chatId to add that chat's context use and estimated cost. summary gives one line per account.",
+        "Shows the capacity left before heavy work. summary gives the gist in a few lines. codexAccount has the Codex sign-in's limits, reset times and credits. With OpenCodex: openCodex tells whether it routes Codex, how it rotates accounts, and the spend over period; openCodexAccounts lists every account (Anthropic, OpenAI, …) with its quota windows, including per-model weekly limits, and whether it can take work. Pass chatId to add that chat's context use, estimated cost, and serving account.",
       inputSchema: {
         chatId: chatId.optional(),
         refresh: z.boolean().optional().describe('Ask the providers for fresh quotas instead of the last cached values (slower).'),
+        period: z.enum(['today', '7d', '30d']).optional().describe('Spend period with OpenCodex. Default today.'),
       },
       annotations: readOnly,
     },
     { control: false, defaultMachine: newChatMachine },
-    async ({ chatId: id, refresh }) => bridge.getUsage({ chatId: id, refresh }),
+    async ({ chatId: id, refresh, period }) => bridge.getUsage({ chatId: id, refresh, period }),
   );
 
   register(
@@ -561,6 +566,25 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     },
     { control: true },
     async ({ requestId, answer, answers, content }) => bridge.respondToRequest(requestId, answer, answers, content),
+  );
+
+  register(
+    'switch_account',
+    {
+      title: 'Switch OpenCodex account',
+      description:
+        'Makes one OpenCodex account the active one for a provider, for example to keep an account free or move work off one that fails. OpenCodex already moves to another account by itself near the limit, so this is rarely needed. Running chats move on their next request. Needs OpenCodex on the Mac.',
+      inputSchema: {
+        provider: z.string().min(1).describe('Provider from get_usage, for example anthropic or openai.'),
+        account: z
+          .string()
+          .min(1)
+          .describe('Account label or id from get_usage (a unique part of the label is enough). For openai, "main" is the Codex sign-in and "auto" returns to automatic selection.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    { control: true, defaultMachine: newChatMachine },
+    async ({ provider, account }) => bridge.switchAccount(provider, account),
   );
 
   return server;

@@ -3,6 +3,7 @@ import { AppServerClient } from './appServer.js';
 import { DesktopBridge, type ApprovalPolicy, type SandboxMode } from './bridge.js';
 import { DesktopApp } from './desktop.js';
 import { DesktopIpcClient } from './ipc.js';
+import { OpenCodex } from './opencodex.js';
 import { appServerDaemonSocketPath, configDir, defaultWorkspaceRoot, resolveCodexBinary } from './paths.js';
 
 export function packageVersion(): string {
@@ -50,6 +51,7 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
     approvalPolicy: options.approvalPolicy,
     daemon: options.daemon,
     stateDir: configDir(),
+    openCodex: OpenCodex.detect(),
   });
   return {
     bridge,

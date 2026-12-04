@@ -9,6 +9,7 @@ import { startHttpServer } from './http.js';
 import { DesktopIpcClient } from './ipc.js';
 import { log, setLogLevel } from './log.js';
 import { MachineRouter, MachineStore, normalizeMachineUrl, validateMachineName } from './machines.js';
+import { describeOpenCodex, OpenCodex } from './opencodex.js';
 import { configDir, defaultWorkspaceRoot } from './paths.js';
 import { protectedFolder, saveFolderAccess, watchFolderAccess } from './permissions.js';
 import { createRuntime, packageVersion } from './runtime.js';
@@ -65,6 +66,10 @@ Shared options:
   --daemon                  Run chats in the Codex app-server daemon, for a Mac you use from another Mac over SSH.
                             Those Codex apps show the chats live; the ChatGPT app on this Mac does not take them.
   --verbose                 Debug logging
+
+OpenCodex (optional): when its ocx CLI is installed, the tools also report which provider account serves each chat,
+every account's quota, the rotation policy, and the spend, and switch_account picks the active account.
+Set CHATGPT_DESKTOP_MCP_OPENCODEX=off to turn this off, or to the path of ocx if it is not found.
 `;
 const SANDBOX_MODES = ['read-only', 'workspace-write', 'danger-full-access'];
 const APPROVAL_POLICIES = ['untrusted', 'on-request', 'never'];
@@ -309,6 +314,7 @@ function printMachines(statuses, store) {
             status.access ? `${status.access} access` : null,
             status.liveAppControl === null ? null : status.liveAppControl ? 'ChatGPT app open' : 'ChatGPT app closed',
             status.version ? `v${status.version}` : null,
+            status.openCodex ? `OpenCodex ${status.openCodex}` : null,
             !status.local && status.latencyMs !== null ? `${status.latencyMs} ms` : null,
             status.error,
         ].filter(Boolean);
@@ -318,7 +324,11 @@ function printMachines(statuses, store) {
 async function machineCommand(subcommand, name, args) {
     const out = (line) => process.stdout.write(`${line}\n`);
     const store = new MachineStore(configDir());
-    const router = new MachineRouter(store, { version: packageVersion(), liveAppControl: () => new DesktopIpcClient().isAvailable() });
+    const router = new MachineRouter(store, {
+        version: packageVersion(),
+        liveAppControl: () => new DesktopIpcClient().isAvailable(),
+        openCodex: () => describeOpenCodex(OpenCodex.detect()),
+    });
     try {
         switch (subcommand) {
             case undefined:
@@ -502,7 +512,11 @@ async function main() {
         }
         case 'stdio': {
             const runtime = createRuntime(runtimeOptions);
-            const router = new MachineRouter(new MachineStore(configDir()), { version: runtime.version, liveAppControl: () => runtime.ipc.isAvailable() });
+            const router = new MachineRouter(new MachineStore(configDir()), {
+                version: runtime.version,
+                liveAppControl: () => runtime.ipc.isAvailable(),
+                openCodex: () => runtime.bridge.openCodexSummary(),
+            });
             const server = createMcpServer(runtime.bridge, values['read-only'] ? 'read' : 'control', runtime.version, router, newChatMachine());
             const shutdown = () => {
                 router.close();
@@ -528,7 +542,11 @@ async function main() {
                 }
             }
             const runtime = createRuntime(runtimeOptions);
-            const router = new MachineRouter(new MachineStore(configDir()), { version: runtime.version, liveAppControl: () => runtime.ipc.isAvailable() });
+            const router = new MachineRouter(new MachineStore(configDir()), {
+                version: runtime.version,
+                liveAppControl: () => runtime.ipc.isAvailable(),
+                openCodex: () => runtime.bridge.openCodexSummary(),
+            });
             const http = await startHttpServer({
                 host: values.host,
                 port,

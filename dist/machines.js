@@ -215,6 +215,7 @@ class RemoteMachine {
             liveAppControl: null,
             hostname: null,
             latencyMs: null,
+            openCodex: null,
             error: null,
         };
         try {
@@ -230,6 +231,7 @@ class RemoteMachine {
             base.version = typeof self.version === 'string' ? self.version : null;
             base.liveAppControl = typeof self.liveAppControl === 'boolean' ? self.liveAppControl : null;
             base.hostname = typeof self.hostname === 'string' ? self.hostname : null;
+            base.openCodex = typeof self.openCodex === 'string' ? self.openCodex : null;
         }
         catch (error) {
             base.error = describeError(error);
@@ -274,7 +276,8 @@ export class MachineRouter {
         this.remotes.set(key, created);
         return created;
     }
-    localStatus(access) {
+    async localStatus(access) {
+        const openCodex = this.local.openCodex ? await this.local.openCodex().catch(() => null) : null;
         return {
             name: this.localName(),
             local: true,
@@ -284,6 +287,7 @@ export class MachineRouter {
             liveAppControl: this.local.liveAppControl(),
             hostname: hostname(),
             latencyMs: 0,
+            openCodex,
             error: null,
         };
     }

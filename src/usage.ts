@@ -157,6 +157,7 @@ export function formatOpenCodexAccounts(response: unknown, now = Date.now()): Pr
       const windows = [
         usageWindow('5h', quota.fiveHourPercent, quota.fiveHourResetAt, now),
         usageWindow('weekly', quota.weeklyPercent, quota.weeklyResetAt, now),
+        usageWindow('monthly', quota.monthlyPercent, quota.monthlyResetAt, now),
         ...asArray(quota.displayWindows)
           .filter(isRecord)
           .map((window) => usageWindow(`weekly ${asString(window.label) ?? 'model'}`, window.percent, window.resetAt, now)),
@@ -164,7 +165,7 @@ export function formatOpenCodexAccounts(response: unknown, now = Date.now()): Pr
       const paused = account.paused === true ? 'paused' : account.needsReauth === true ? 'needs sign-in again' : account.quotaUnavailable === true ? 'quota unavailable' : null;
       return {
         provider: asString(account.provider) ?? 'unknown',
-        label: asString(account.label) ?? 'account',
+        label: asString(account.label) ?? asString(account.masked) ?? 'account',
         plan: asString(account.plan),
         active: account.active === true,
         health: asString(account.health),
@@ -174,30 +175,12 @@ export function formatOpenCodexAccounts(response: unknown, now = Date.now()): Pr
     });
 }
 
-export const OPENCODEX_CLI = '/Applications/OpenCodex.app/Contents/MacOS/ocx';
-
 export type CommandRunner = (command: string, args: string[]) => Promise<string>;
 
 export const runCommand: CommandRunner = (command, args) =>
   new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    execFile(command, args, { timeout: 45_000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
   });
-
-/** Quotas of the accounts OpenCodex rotates between, when OpenCodex is installed on this Mac. */
-export async function openCodexAccounts(refresh: boolean, run: CommandRunner = runCommand, cli = OPENCODEX_CLI): Promise<{ accounts: ProviderAccount[]; error: string | null } | null> {
-  if (!existsSync(cli)) return null;
-  const accounts: ProviderAccount[] = [];
-  const errors: string[] = [];
-  for (const provider of ['anthropic', 'openai']) {
-    try {
-      const output = await run(cli, ['account', 'list', provider, '--quota', '--json', ...(refresh ? ['--refresh'] : [])]);
-      accounts.push(...formatOpenCodexAccounts(JSON.parse(output)));
-    } catch (error) {
-      errors.push(`${provider}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
-    }
-  }
-  return { accounts, error: errors.length > 0 ? errors.join('; ') : null };
-}
 
 function duration(minutes: number | null): string {
   if (minutes === null) return 'unknown';
