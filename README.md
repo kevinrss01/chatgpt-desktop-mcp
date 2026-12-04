@@ -4,7 +4,7 @@ An MCP server that lets other agents work with the Codex chats in the **ChatGPT 
 
 New chats and follow-ups run inside the desktop app by default, with the model, effort, and speed you asked for, so you can watch them and type in them without the “This is open in another app” lock.
 
-It also works with **OpenCodex**, an optional local proxy that lets Codex use several subscriptions (for example Anthropic Claude and OpenAI accounts) and rotates between them. When OpenCodex is installed, the tools show which provider and account serve each chat, every account's quota, how OpenCodex rotates them, and what was spent, and an agent can pick the active account. Without OpenCodex everything else works the same. See [OpenCodex](#opencodex-optional).
+It also works with **OpenCodex**, an optional local proxy that lets Codex use several subscriptions (for example Anthropic Claude and OpenAI accounts) and rotates between them. When OpenCodex is installed, the tools show which provider and account serve each chat, every account's quota, how OpenCodex rotates them, and the usage valued at API prices, and an agent can pick the active account. Without OpenCodex everything else works the same. See [OpenCodex](#opencodex-optional).
 
 > **Unofficial.** Not affiliated with OpenAI. It combines the Codex app-server protocol with the desktop app's `codex://` links (and, on app versions before 26.1120, its internal IPC channel). These can change when the app updates. Run `chatgpt-desktop-mcp doctor` after updating the app.
 
@@ -130,7 +130,7 @@ To try tools from a terminal: `CDM_URL=http://127.0.0.1:8723/mcp CDM_TOKEN=... n
 | `wait_for_chat` | Waits until the chat stops running (up to 300 s), then returns its status. |
 | `wait_for_chats` | Waits until one (`mode: "any"`) or every (`"all"`) of up to 20 chats is done, to follow several agents at once. |
 | `overview` | One call to see every agent: chats that are working, waiting for an approval or answer, queued, failed, or active in the last hours, with their model, running time, last message, context use, and, with OpenCodex, the provider and account serving them. Covers every Mac unless `machine` is given. |
-| `get_usage` | Capacity left. `summary` gives the gist in a few lines; `codexAccount` has the Codex sign-in's limits, reset times, and credits. With OpenCodex, `openCodex` tells whether it routes Codex, how it rotates accounts, and the spend over `period` (`today`, `7d`, `30d`), and `openCodexAccounts` lists every account with its quota windows, including per-model weekly limits. With `chatId`, also that chat's context use, estimated cost, and serving account. |
+| `get_usage` | Capacity left. `summary` gives the gist in a few lines; `codexAccount` has the Codex sign-in's limits, reset times, and credits. With OpenCodex, `openCodex` tells whether it routes Codex, how it rotates accounts, and the usage over `period` (`today`, `7d`, `30d`) valued at API prices, and `openCodexAccounts` lists every account with its quota windows, including per-model weekly limits. With `chatId`, also that chat's context use, estimated cost, and serving account. |
 | `create_chat` | Starts a chat in a project (or a new folder under `~/Documents/Codex/<date>/`, as the app does) with an optional first prompt, model, effort, speed, sandbox, and approval policy. |
 | `send_message` | Sends a follow-up. If the chat is busy, `whenBusy` chooses to reject, queue it after the current turn, steer, or interrupt. In daemon mode it queues by default, and steer and interrupt work for every chat; otherwise they only work for background runs. |
 | `interrupt_chat` | Stops the running turn. |
@@ -164,14 +164,14 @@ flowchart LR
 | Which account serves this chat, did it fail over, what did it cost? | `get_chat_status` → `openCodex`; `overview` → `provider` and `account` for every agent |
 | How much quota is left on each account, and which ones can take work? | `get_usage` → `summary` and `openCodexAccounts` (`usable`, quota windows, per-model weekly limits) |
 | How does OpenCodex pick and switch accounts? | `get_usage` → `openCodex.rotation` (strategy and switch threshold) |
-| How much was spent? | `get_usage` → `openCodex.spend`, by provider and top models, for `today`, `7d`, or `30d` |
+| How much was used? | `get_usage` → `openCodex.spend`: requests and tokens valued at API prices, by provider and top models, for `today`, `7d`, or `30d`. Subscriptions are flat-rate, so this is a value, not a bill. |
 | Use another account now | `switch_account` (control tokens) |
 
 How it works and what to expect:
 
 - **Detection.** The bridge looks for `ocx` in `/Applications/OpenCodex.app/Contents/MacOS/`, `~/.opencodex-desktop/bin/`, `/opt/homebrew/bin/`, `/usr/local/bin/`, and `~/.local/bin/`. Set `CHATGPT_DESKTOP_MCP_OPENCODEX=off` to ignore OpenCodex, or to the path of `ocx` if it lives elsewhere. Set it before `service install` so the background server uses it. When OpenCodex is missing, `get_usage` says so in its summary, `list_models` reports `via: "codex"`, and `switch_account` explains that there is nothing to switch.
-- **Matching chats to accounts.** OpenCodex logs each request with a hash of the Codex chat id and a tag of the account that served it. The bridge matches both, so it names the account without reading any email address. Accounts appear under the labels OpenCodex shows: an alias you set, or a masked email. OpenCodex keeps only its most recent requests, so a chat that has been quiet for a long time may show no account.
-- **Freshness.** Quotas, rotation, and spend are cached for 30 seconds to 5 minutes, and request logs for 15 seconds, so dashboards stay cheap. Pass `refresh: true` to `get_usage` to ask the providers for fresh quotas.
+- **Matching chats to accounts.** OpenCodex logs each request with a hash of the Codex chat id and a tag of the account that served it. The bridge matches both, so it names the account without reading any email address. Accounts appear under the labels OpenCodex shows: an alias you set, or a masked email. `get_chat_status` also counts the chat's recent failed requests and fallbacks, and `recent.accounts` shows when OpenCodex moved it to another account. OpenCodex keeps only its most recent requests, so a chat that has been quiet for a long time may show no account.
+- **Freshness.** Quotas, rotation, and usage are cached for 30 seconds to 5 minutes, and request logs for 15 seconds, so dashboards stay cheap. Pass `refresh: true` to `get_usage` to ask the providers for fresh quotas.
 - **Several Macs.** Each Mac reports its own OpenCodex. Pass `machine` to `get_usage` or `switch_account` to read or change another Mac's accounts.
 - **Compatibility.** The bridge reads the JSON output of `ocx` (tested with OpenCodex 2.100). If a future version changes it, the OpenCodex fields go missing and every other tool keeps working.
 

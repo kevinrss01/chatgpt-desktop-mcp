@@ -229,9 +229,10 @@ export class OpenCodex {
             return { provider: match.provider, account: match.label };
         if (tag)
             return { provider, account: `account ${tag}` };
-        // Requests on the Codex sign-in carry no tag: they use the active OpenAI account.
-        const active = accounts.find((account) => account.provider === provider && account.active);
-        return { provider, account: active?.label ?? null };
+        // Requests on the Codex sign-in carry no tag: they use the active account, or the only one.
+        const mine = accounts.filter((account) => account.provider === provider);
+        const serving = mine.find((account) => account.active) ?? (mine.length === 1 ? mine[0] : undefined);
+        return { provider, account: serving?.label ?? null };
     }
     summarize(rows, total, accounts) {
         const sorted = [...rows].sort((a, b) => (num(b.timestamp) ?? 0) - (num(a.timestamp) ?? 0));
@@ -289,8 +290,12 @@ export class OpenCodex {
             return this.summarize(rows, isRecord(response) ? (num(response.total) ?? rows.length) : rows.length, accounts);
         });
     }
-    /** Provider and account of the latest request of every chat in OpenCodex's recent log, keyed by chat. */
-    async recentRouting(chatIds) {
+    /**
+     * Provider and account of the latest request of each chat, keyed by chat. One read of the
+     * recent log covers most chats; lookUp chats missing from it (for example busy with a long
+     * command) are looked up one by one.
+     */
+    async recentRouting(chatIds, lookUp = []) {
         const [rows, accounts] = await Promise.all([
             this.cached('recent', LOG_CACHE_MS, async () => {
                 const response = await this.json(['observe', 'logs', '--limit', String(RECENT_LOG_ROWS), '--json']);
@@ -313,6 +318,17 @@ export class OpenCodex {
             if (row)
                 result.set(chatId, this.labelFor(row, accounts));
         }
+        const missing = lookUp.filter((chatId) => !result.has(chatId)).slice(0, 8);
+        const latest = await Promise.all(missing.map((chatId) => this.cached(`last:${chatId}`, LOG_CACHE_MS, async () => {
+            const response = await this.json(['observe', 'logs', '--conversation', chatId, '--limit', '1', '--json']);
+            const found = asArray(isRecord(response) ? response.logs : null).filter(isRecord);
+            return found.sort((a, b) => (num(b.timestamp) ?? 0) - (num(a.timestamp) ?? 0))[0] ?? null;
+        }).catch(() => null)));
+        missing.forEach((chatId, index) => {
+            const row = latest[index];
+            if (row)
+                result.set(chatId, this.labelFor(row, accounts));
+        });
         return result;
     }
     /**

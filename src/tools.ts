@@ -423,7 +423,7 @@ export function createMcpServer(bridge: DesktopBridge, scope: Scope, version: st
     {
       title: 'Get usage',
       description:
-        "Shows the capacity left before heavy work. summary gives the gist in a few lines. codexAccount has the Codex sign-in's limits, reset times and credits. With OpenCodex: openCodex tells whether it routes Codex, how it rotates accounts, and the spend over period; openCodexAccounts lists every account (Anthropic, OpenAI, …) with its quota windows, including per-model weekly limits, and whether it can take work. Pass chatId to add that chat's context use, estimated cost, and serving account.",
+        "Shows the capacity left before heavy work. summary gives the gist in a few lines. codexAccount has the Codex sign-in's limits, reset times and credits. With OpenCodex: openCodex tells whether it routes Codex, how it rotates accounts, and the usage over period valued at API prices (subscriptions are flat-rate); openCodexAccounts lists every account (Anthropic, OpenAI, …) with its quota windows, including per-model weekly limits, and whether it can take work. Pass chatId to add that chat's context use, estimated cost, and serving account.",
       inputSchema: {
         chatId: chatId.optional(),
         refresh: z.boolean().optional().describe('Ask the providers for fresh quotas instead of the last cached values (slower).'),

@@ -36,7 +36,7 @@ describe('OpenCodex accounts and routing', () => {
   it('lists accounts without emails and flags the ones that cannot take work', async () => {
     const accounts = await fakeOpenCodex().openCodex.accounts();
     expect(accounts.map((account) => [account.provider, account.label, account.active, account.usable])).toEqual([
-      ['openai', 'pro', true, true],
+      ['openai', 'pro', false, true],
       ['anthropic', 'Copyfy', true, true],
       ['anthropic', 's***e@example.com', false, true],
       ['anthropic', 'Spare', false, false],
@@ -60,9 +60,15 @@ describe('OpenCodex accounts and routing', () => {
     const recent = await openCodex.recentRouting(['chat-1', 'busy-chat', 'quiet-chat']);
     expect(Object.fromEntries(recent)).toEqual({
       'chat-1': { provider: 'anthropic', account: 'Copyfy' },
-      // Requests on the Codex sign-in carry no account tag.
+      // Requests on the Codex sign-in carry no account tag; it is the only OpenAI account.
       'busy-chat': { provider: 'openai', account: 'pro' },
     });
+  });
+
+  it('looks up busy chats that dropped out of the recent log', async () => {
+    const { openCodex } = fakeOpenCodex({ recentRows: 1 });
+    const recent = await openCodex.recentRouting(['chat-1', 'busy-chat', 'quiet-chat'], ['busy-chat', 'quiet-chat']);
+    expect(Object.fromEntries(recent)).toEqual({ 'chat-1': { provider: 'anthropic', account: 'Copyfy' }, 'busy-chat': { provider: 'openai', account: 'pro' } });
   });
 
   it('switches the active account by a unique part of its label', async () => {

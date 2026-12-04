@@ -232,9 +232,9 @@ describe('daemon mode', () => {
     expect(usage.summary).toEqual([
       'OpenCodex 2.100.12 routes every Codex chat on this Mac through 4 accounts (openai, anthropic).',
       'Rotation: anthropic: picks the account with the most quota left, moving on at 90% of the 5-hour window.',
-      'Spend through OpenCodex today: 185 requests, about $37.07 (anthropic $36.85, openai $0.22).',
+      'Usage through OpenCodex today: 185 requests, worth about $37.07 at API prices (anthropic $36.85, openai $0.22).',
       expect.stringMatching(/^Codex pro: weekly 14% \(resets in (59m|1h 0m)\); 226 credits left\.$/),
-      expect.stringMatching(/^openai pro \(pro, active\): weekly 15%/),
+      expect.stringMatching(/^openai pro \(pro\): weekly 15%/),
       expect.stringMatching(/^anthropic Copyfy \(max_5x, active\): 5h 69% .*weekly 39%.*weekly Fable 7%/),
       'anthropic s***e@example.com (max_20x): 5h 5%, weekly 4%.',
       'anthropic Spare (max_5x, Refresh failed, needs sign-in again): no usage reported.',
@@ -250,7 +250,7 @@ describe('daemon mode', () => {
     expect(agents.find((agent) => agent.chatId === 'busy-chat')).toMatchObject({ provider: 'openai', account: 'pro' });
     await expect(bridge.listModelsWithRouting()).resolves.toMatchObject({
       routing: expect.stringMatching(/^OpenCodex 2\.100\.12 serves every model/),
-      providers: { openai: '1 account, 1 usable; active pro: weekly 15%' },
+      providers: { openai: '1 account, 1 usable' },
       models: [{ id: 'gpt-test', provider: 'openai', via: 'opencodex' }],
     });
   });

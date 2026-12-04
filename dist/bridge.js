@@ -63,8 +63,9 @@ function dollars(amount) {
 }
 function spendLine(spend) {
     const period = spend.period === 'today' ? 'today' : `over the last ${spend.period}`;
-    const providers = spend.byProvider.filter((row) => row.requests > 0).map((row) => `${row.provider} ${dollars(row.estimatedCostUsd)}`);
-    return `Spend through OpenCodex ${period}: ${spend.requests} requests, about ${dollars(spend.estimatedCostUsd)}${providers.length > 0 ? ` (${providers.join(', ')})` : ''}.`;
+    const providers = spend.byProvider.filter((row) => row.requests > 0 && row.estimatedCostUsd !== null).map((row) => `${row.provider} ${dollars(row.estimatedCostUsd)}`);
+    // Subscriptions are flat-rate: the estimate values the tokens at API prices.
+    return `Usage through OpenCodex ${period}: ${spend.requests} requests, worth about ${dollars(spend.estimatedCostUsd)} at API prices${providers.length > 0 ? ` (${providers.join(', ')})` : ''}.`;
 }
 /** One line per provider: how many accounts, how many can take work, and the active one. */
 function providerHeadroom(accounts) {
@@ -458,7 +459,10 @@ export class DesktopBridge {
             .slice(0, limit);
         const agents = (await mapLimit(candidates, 6, (chat) => this.agentEntry(chat))).sort((a, b) => AGENT_STATE_ORDER.indexOf(a.state) - AGENT_STATE_ORDER.indexOf(b.state) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
         if (this.openCodex) {
-            const routes = await this.openCodex.recentRouting(agents.map((agent) => agent.chatId)).catch(() => new Map());
+            const active = agents.filter((agent) => agent.state === 'working' || agent.state === 'needsAnswer' || agent.state === 'queued').map((agent) => agent.chatId);
+            const routes = await this.openCodex
+                .recentRouting(agents.map((agent) => agent.chatId), active)
+                .catch(() => new Map());
             for (const agent of agents) {
                 const route = routes.get(agent.chatId);
                 if (route)

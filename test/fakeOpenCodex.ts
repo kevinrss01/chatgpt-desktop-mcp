@@ -11,7 +11,8 @@ const SPARE = 'c3'.repeat(16);
 /** What ocx answers for a Mac with one Codex sign-in and three Anthropic accounts. */
 function accounts() {
   return [
-    { provider: 'openai', type: 'codex', id: '__main__', label: 'pro', plan: 'pro', active: true, health: 'Healthy', quota: { weeklyPercent: 15, weeklyResetAt: Date.now() / 1000 + 86_400 } },
+    // Like a Mac where the Codex sign-in is the only OpenAI account and is not marked active.
+    { provider: 'openai', type: 'codex', id: '__main__', label: 'pro', plan: 'pro', active: false, health: 'Healthy', quota: { weeklyPercent: 15, weeklyResetAt: Date.now() / 1000 + 86_400 } },
     {
       provider: 'anthropic',
       type: 'oauth',
@@ -45,8 +46,11 @@ function logRow(chatId: string, accountId: string | null, provider: string, cost
   };
 }
 
-/** A fake ocx CLI and Codex config; routed false leaves Codex on its own sign-in. */
-export function fakeOpenCodex(options: { routed?: boolean; running?: boolean } = {}) {
+/**
+ * A fake ocx CLI and Codex config; routed false leaves Codex on its own sign-in, and
+ * recentRows limits the unfiltered log to its latest rows.
+ */
+export function fakeOpenCodex(options: { routed?: boolean; running?: boolean; recentRows?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cdm-ocx-'));
   const cli = join(dir, 'ocx');
   writeFileSync(cli, '');
@@ -92,7 +96,8 @@ export function fakeOpenCodex(options: { routed?: boolean; running?: boolean } =
     if (command === 'models') return JSON.stringify({ models: [{ provider: 'anthropic', model: 'claude-opus-5-5', contextWindow: 950_000 }] });
     if (command === 'observe') {
       const index = args.indexOf('--conversation');
-      const rows = index >= 0 ? logs.filter((row) => row.conversationId === conversationKey(args[index + 1] ?? '')) : logs;
+      const newest = [...logs].sort((a, b) => b.timestamp - a.timestamp);
+      const rows = index >= 0 ? logs.filter((row) => row.conversationId === conversationKey(args[index + 1] ?? '')) : newest.slice(0, options.recentRows ?? newest.length);
       return JSON.stringify({ total: rows.length, logs: rows });
     }
     throw new Error(`unexpected ocx ${args.join(' ')}`);
