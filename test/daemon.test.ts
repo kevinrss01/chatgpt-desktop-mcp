@@ -18,6 +18,15 @@ class FakeDaemon extends EventEmitter {
   readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   activeTurn: string | null = null;
   started = 0;
+  /** Like the real daemon a moment after turn/start: the new turn is not reported yet. */
+  lagging = false;
+  finished: Array<{ id: string; status: string; completedAt: number; items: unknown[] }> = [];
+
+  /** Ends the running turn; it then shows in history like on the real daemon. */
+  finish(status = 'completed'): void {
+    if (this.activeTurn) this.finished.push({ id: this.activeTurn, status, completedAt: 2, items: [{ type: 'agentMessage', text: 'Previous answer' }] });
+    this.activeTurn = null;
+  }
 
   async request(method: string, params: Record<string, unknown>): Promise<unknown> {
     this.calls.push({ method, params });
@@ -30,19 +39,22 @@ class FakeDaemon extends EventEmitter {
         return {
           data: this.activeTurn
             ? [{ id: this.activeTurn, status: 'inProgress', items: [{ type: 'userMessage', content: [] }] }]
-            : [{ id: 'done', status: 'completed', completedAt: 1, items: [{ type: 'agentMessage', text: 'Previous answer' }] }],
+            : this.finished.length > 0
+              ? [...this.finished].reverse()
+              : [{ id: 'done', status: 'completed', completedAt: 1, items: [{ type: 'agentMessage', text: 'Previous answer' }] }],
           nextCursor: null,
         };
       case 'thread/list':
         return { data: [{ id: 'busy-chat', status: { type: 'active', activeFlags: [] } }, { id: 'idle-chat', status: { type: 'idle' } }], nextCursor: null };
       case 'turn/interrupt':
-        this.activeTurn = null;
+        this.finish('interrupted');
         return {};
       case 'turn/start': {
         if (this.activeTurn) throw new Error('thread already has an active turn');
         this.started += 1;
-        this.activeTurn = `bridge-turn-${this.started}`;
-        return { turn: { id: this.activeTurn, status: 'inProgress' } };
+        const id = `bridge-turn-${this.started}`;
+        if (!this.lagging) this.activeTurn = id;
+        return { turn: { id, status: 'inProgress' } };
       }
       default:
         return {};
@@ -78,7 +90,7 @@ describe('daemon mode', () => {
     const { bridge, daemon } = makeDaemonBridge();
     daemon.activeTurn = 'app-turn';
     await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ location: 'daemon', running: true, activeTurnId: 'app-turn' });
-    daemon.activeTurn = null;
+    daemon.finish();
     await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ running: false, lastAgentMessage: 'Previous answer' });
     expect(noApp.liveState).not.toHaveBeenCalled();
   });
@@ -101,14 +113,14 @@ describe('daemon mode', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(started(daemon)).toHaveLength(0);
 
-    daemon.activeTurn = null;
+    daemon.finish();
     await vi.waitFor(() => expect(started(daemon)).toHaveLength(1));
     expect(started(daemon)[0]?.params.input).toMatchObject([{ text: 'First' }]);
     // The first queued message is running now, so the second waits for it.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(started(daemon)).toHaveLength(1);
     await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ running: true, activeTurnId: 'bridge-turn-1', queuedMessages: 1 });
-    daemon.activeTurn = null;
+    daemon.finish();
     await vi.waitFor(() => expect(started(daemon)).toHaveLength(2));
     expect(started(daemon)[1]?.params.input).toMatchObject([{ text: 'Second' }]);
     expect(daemon.calls.some((call) => call.method === 'turn/interrupt')).toBe(false);
@@ -123,6 +135,8 @@ describe('daemon mode', () => {
     await expect(bridge.sendMessage({ chatId: 'chat-1', message: 'Instead', whenBusy: 'interrupt' })).resolves.toMatchObject({ action: 'interruptedAndStarted', turnId: 'bridge-turn-1' });
     expect(daemon.calls.find((call) => call.method === 'turn/interrupt')?.params).toMatchObject({ turnId: 'app-turn' });
 
+    // That turn ends, then someone starts another one from a Codex app.
+    daemon.finish();
     daemon.activeTurn = 'other-turn';
     await expect(bridge.sendMessage({ chatId: 'chat-1', message: 'No', whenBusy: 'reject' })).rejects.toThrow(/busy/);
     await expect(bridge.interruptChat('chat-1')).resolves.toMatchObject({ interrupted: true, via: 'daemon', turnId: 'other-turn' });
@@ -134,6 +148,20 @@ describe('daemon mode', () => {
     daemon.activeTurn = 'app-turn';
     await expect(bridge.sendMessage({ chatId: 'chat-1', message: 'Later', effort: 'ludicrous' })).rejects.toThrow(/effort/i);
     await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ queuedMessages: 0 });
+  });
+
+  it('treats a turn it just started as running until the daemon shows it finished', async () => {
+    const { bridge, daemon } = makeDaemonBridge();
+    daemon.lagging = true;
+    await bridge.sendMessage({ chatId: 'chat-1', message: 'Start' });
+    await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ running: true, activeTurnId: 'bridge-turn-1' });
+    await expect(bridge.sendMessage({ chatId: 'chat-1', message: 'Next' })).resolves.toMatchObject({ action: 'queued' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(started(daemon)).toHaveLength(1);
+
+    daemon.finished.push({ id: 'bridge-turn-1', status: 'completed', completedAt: 2, items: [{ type: 'agentMessage', text: 'Started' }] });
+    await vi.waitFor(() => expect(started(daemon)).toHaveLength(2));
+    expect(started(daemon)[1]?.params.input).toMatchObject([{ text: 'Next' }]);
   });
 });
 

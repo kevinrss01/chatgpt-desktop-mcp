@@ -47,6 +47,11 @@ const DAEMON_QUEUE_POLL_MS = 1_500;
 const DAEMON_STOP_TIMEOUT_MS = 20_000;
 /** Daemon mode: attempts to send one queued message before it is reported as failed. */
 const DAEMON_QUEUE_ATTEMPTS = 3;
+/**
+ * Daemon mode: right after turn/start the daemon can still report the chat idle. A turn
+ * this server started counts as running until the daemon shows it finished, or this long.
+ */
+const DAEMON_START_GRACE_MS = 60_000;
 
 const APP_LIVE_CONTROL_REMOVED =
   'The ChatGPT app (26.1120 and later) no longer lets other processes steer or interrupt a turn it is running.';
@@ -931,13 +936,20 @@ export class DesktopBridge {
       .filter((turn): turn is FormattedTurn => turn !== null)
       .reverse();
     const last = history.at(-1) ?? null;
-    // The daemon is the source of truth. A turn this server started can end without it
-    // hearing about it (for example after a reconnect), so settle that record here.
-    const running = type === 'active' || (type !== 'idle' && last?.status === 'inProgress');
+    const daemonRunning = type === 'active' || (type !== 'idle' && last?.status === 'inProgress');
+    // The daemon is the source of truth, but it can report a turn this server just started
+    // a moment late. Count that turn as running until the daemon shows it finished, and
+    // settle the record here, since the completion notice can be missed after a reconnect.
     const tracked = this.turns.get(chatId);
-    if (!running && tracked?.status === 'inProgress' && tracked.turnId) {
-      this.completeTrackedTurn(tracked, last?.id === tracked.turnId ? last.status : 'completed', null);
+    let startedHere = false;
+    if (tracked?.status === 'inProgress') {
+      const seen = tracked.turnId ? history.find((turn) => turn.id === tracked.turnId) : undefined;
+      const age = Date.now() - Date.parse(tracked.startedAt);
+      if (seen && seen.status !== 'inProgress' && !daemonRunning) this.completeTrackedTurn(tracked, seen.status, null);
+      else if (!seen && !daemonRunning && age > DAEMON_START_GRACE_MS) this.completeTrackedTurn(tracked, 'completed', null);
+      else startedHere = !daemonRunning;
     }
+    const running = daemonRunning || startedHere;
     const activeTurnId = running ? (last?.status === 'inProgress' ? last.id : (tracked?.status === 'inProgress' ? tracked.turnId : null)) : null;
     return { summary: summarizeThread(raw), running, activeTurnId, activeFlags, history };
   }
