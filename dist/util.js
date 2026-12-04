@@ -38,3 +38,12 @@ export function errorMessage(error) {
         return error.message;
     return String(error);
 }
+/** Settings this project reads from the environment, for example CONFIG_DIR. */
+export const ENV_SETTINGS = ['CONFIG_DIR', 'CODEX_BIN', 'LOG', 'NEW_CHAT_MACHINE', 'OPENCODEX'];
+/**
+ * Reads CODEX_DESKTOP_MCP_<name>, or CHATGPT_DESKTOP_MCP_<name> as set before the
+ * project was renamed from chatgpt-desktop-mcp.
+ */
+export function envSetting(name) {
+    return process.env[`CODEX_DESKTOP_MCP_${name}`]?.trim() || process.env[`CHATGPT_DESKTOP_MCP_${name}`]?.trim() || undefined;
+}

@@ -7,7 +7,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError, errorMessage, isRecord } from './util.js';
 
 /**
- * Other Macs running chatgpt-desktop-mcp. Requests that name one of them are
+ * Other Macs running codex-desktop-mcp. Requests that name one of them are
  * forwarded to its MCP endpoint with the token stored here, so one endpoint can
  * drive the ChatGPT app on several machines. Machines are managed from the CLI only.
  */
@@ -153,7 +153,7 @@ export class MachineStore {
 
   prefer(name: string): string[] {
     const order = this.order();
-    if (!order.includes(name)) throw new Error(`No machine named "${name}". Run: chatgpt-desktop-mcp machine list`);
+    if (!order.includes(name)) throw new Error(`No machine named "${name}". Run: codex-desktop-mcp machine list`);
     const file = this.load();
     const updated = [name, ...order.filter((entry) => entry !== name)];
     this.save({ ...file, order: updated });
@@ -209,9 +209,9 @@ class RemoteMachine {
     if (this.client) return Promise.resolve(this.client);
     if (this.connecting) return this.connecting;
     const transport = new StreamableHTTPClientTransport(new URL(this.record.url), {
-      requestInit: { headers: { Authorization: `Bearer ${this.record.token}`, 'user-agent': 'chatgpt-desktop-mcp-router' } },
+      requestInit: { headers: { Authorization: `Bearer ${this.record.token}`, 'user-agent': 'codex-desktop-mcp-router' } },
     });
-    const client = new Client({ name: 'chatgpt-desktop-mcp-router', version: this.clientVersion });
+    const client = new Client({ name: 'codex-desktop-mcp-router', version: this.clientVersion });
     this.connecting = client
       .connect(transport, { timeout: CONNECT_TIMEOUT_MS })
       .then(() => {

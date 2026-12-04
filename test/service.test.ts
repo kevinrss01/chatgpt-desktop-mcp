@@ -35,7 +35,7 @@ describe('resolveServiceSettings', () => {
       openApp: true,
       serve: {},
     });
-    expect(resolveServiceSettings({ hostname: 'MCP.Example.org.' }, null)).toMatchObject({ hostname: 'mcp.example.org', tunnelName: 'chatgpt-desktop-mcp' });
+    expect(resolveServiceSettings({ hostname: 'MCP.Example.org.' }, null)).toMatchObject({ hostname: 'mcp.example.org', tunnelName: 'codex-desktop-mcp' });
   });
 
   it('keeps the saved URL and server flags when install runs again without options', () => {
@@ -51,7 +51,7 @@ describe('resolveServiceSettings', () => {
   it('switches between a Cloudflare hostname, your own proxy, and local only', () => {
     const proxied = resolveServiceSettings({ publicUrl: 'https://my-mac.tail1234.ts.net/mcp/' }, saved);
     expect(proxied).toMatchObject({ hostname: null, tunnelName: null, publicUrl: 'https://my-mac.tail1234.ts.net' });
-    expect(resolveServiceSettings({ hostname: 'agents.example.net' }, proxied)).toMatchObject({ hostname: 'agents.example.net', tunnelName: 'chatgpt-desktop-mcp', publicUrl: null });
+    expect(resolveServiceSettings({ hostname: 'agents.example.net' }, proxied)).toMatchObject({ hostname: 'agents.example.net', tunnelName: 'codex-desktop-mcp', publicUrl: null });
     expect(resolveServiceSettings({ hostname: 'agents.example.net' }, saved).tunnelName).toBe('my-tunnel');
     expect(resolveServiceSettings({ localOnly: true }, saved)).toMatchObject({ hostname: null, tunnelName: null, publicUrl: null, port: 9000 });
     expect(resolveServiceSettings({ reset: true }, saved)).toEqual(resolveServiceSettings({}, null));
@@ -109,7 +109,7 @@ describe('protectedFolder', () => {
 describe('renderPlist', () => {
   it('escapes arguments and sets restart keys only for long-running agents', () => {
     const plist = renderPlist({
-      label: 'com.chatgpt-desktop-mcp.server',
+      label: 'com.codex-desktop-mcp.server',
       program: ['/usr/bin/node', '/tmp/a&b <c>/cli.js', 'serve'],
       runAtLoad: true,
       keepAlive: true,

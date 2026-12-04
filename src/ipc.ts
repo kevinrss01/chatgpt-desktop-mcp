@@ -203,7 +203,7 @@ export class DesktopIpcClient {
       socket.once('connect', () => {
         socket.off('error', failConnect);
         socket.on('error', (error) => log.debug('desktop IPC socket error', { message: error.message }));
-        this.sendRequest(socket, 'initialize', { clientType: this.options.clientType ?? 'chatgpt-desktop-mcp' }, 5_000, 0)
+        this.sendRequest(socket, 'initialize', { clientType: this.options.clientType ?? 'codex-desktop-mcp' }, 5_000, 0)
           .then((response) => {
             const assigned = isRecord(response.result) && typeof response.result.clientId === 'string' ? response.result.clientId : null;
             if (response.resultType !== 'success' || !assigned) throw new IpcRequestError('initialize-failed');

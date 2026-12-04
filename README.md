@@ -1,4 +1,4 @@
-# chatgpt-desktop-mcp
+# codex-desktop-mcp
 
 An MCP server that lets other agents work with the Codex chats in the **ChatGPT desktop app on your Mac**: list and read conversations, start new chats in your projects, send follow-ups, pick the model, reasoning effort, and speed, steer or interrupt running work, and answer approvals. It runs locally and can be exposed to the internet behind bearer tokens, so a remote agent can monitor and drive your Codex work.
 
@@ -6,14 +6,14 @@ New chats and follow-ups run inside the desktop app by default, with the model, 
 
 It also works with **OpenCodex**, an optional local proxy that lets Codex use several subscriptions (for example Anthropic Claude and OpenAI accounts) and rotates between them. When OpenCodex is installed, the tools show which provider and account serve each chat, every account's quota, how OpenCodex rotates them, and the usage valued at API prices, and an agent can pick the active account. Without OpenCodex everything else works the same. See [OpenCodex](#opencodex-optional).
 
-> **Unofficial.** Not affiliated with OpenAI. It combines the Codex app-server protocol with the desktop app's `codex://` links (and, on app versions before 26.1120, its internal IPC channel). These can change when the app updates. Run `chatgpt-desktop-mcp doctor` after updating the app.
+> **Unofficial.** Not affiliated with OpenAI. It combines the Codex app-server protocol with the desktop app's `codex://` links (and, on app versions before 26.1120, its internal IPC channel). These can change when the app updates. Run `codex-desktop-mcp doctor` after updating the app.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   Agent["Remote agent or MCP client"] -->|"HTTPS + bearer token"| Tunnel["Tunnel or reverse proxy"]
-  Tunnel --> MCP["chatgpt-desktop-mcp\n127.0.0.1:8723/mcp"]
+  Tunnel --> MCP["codex-desktop-mcp\n127.0.0.1:8723/mcp"]
   MCP -->|"codex://threads/wake/…"| App["ChatGPT desktop app\nruns queued messages"]
   MCP -->|"stdio JSON-RPC"| Engine["codex app-server\nbundled with ChatGPT.app"]
   App --> Store[("~/.codex\nchats, projects, config")]
@@ -28,9 +28,11 @@ The bridge routes each request to the right place:
 
 Codex lets only one process write to a chat at a time. Default app execution keeps that owner inside the desktop app. Explicit background execution still locks its chats until the runner's last active turn finishes and the runner exits. If a new chat's prompt cannot be queued, the empty chat is archived and the call fails; the bridge never silently falls back to a headless turn.
 
-**A Mac you use from another Mac over SSH or Remote:** the Codex app on your other Mac talks to this Mac's `codex app-server` daemon, while app delivery hands chats to the ChatGPT app running on this Mac. That app then owns them, and your other Mac shows "This is open in another app". Start the server with `--daemon` (`chatgpt-desktop-mcp service install --daemon` saves it): new chats and follow-ups then run in the daemon, through its control socket `~/.codex/app-server-control/app-server-control.sock`, so the Codex app connected over SSH or Remote shows them live and you can type in them. Chats already loaded by the ChatGPT app on this Mac stay locked until that app releases them, for example when it quits.
+**A Mac you use from another Mac over SSH or Remote:** the Codex app on your other Mac talks to this Mac's `codex app-server` daemon, while app delivery hands chats to the ChatGPT app running on this Mac. That app then owns them, and your other Mac shows "This is open in another app". Start the server with `--daemon` (`codex-desktop-mcp service install --daemon` saves it): new chats and follow-ups then run in the daemon, through its control socket `~/.codex/app-server-control/app-server-control.sock`, so the Codex app connected over SSH or Remote shows them live and you can type in them. Chats already loaded by the ChatGPT app on this Mac stay locked until that app releases them, for example when it quits.
 
 In daemon mode the server reads every chat's live state from the daemon, including chats started from a Codex app: `list_chats` marks running chats, and `get_chat_status`, `wait_for_chat`, steering, and `interrupt_chat` work on any of them. `send_message` on a busy chat queues the message by default (`action: "queued"` with its `position`); `whenBusy: "steer"` adds it to the running turn and `"interrupt"` stops the turn first. Queued messages go into the daemon's own queue: the Codex apps show them, the daemon sends them as turns end, and they survive restarts of this server and of the daemon. The server also watches the chats it queued for (listed in `daemon-queue.json` in its config folder) and starts a message that is still waiting once the chat is idle.
+
+**Upgrading from chatgpt-desktop-mcp (0.8 and earlier):** the project is now called codex-desktop-mcp: the command, the npm package, the GitHub repository (the old address redirects), the MCP server name, the LaunchAgents (`com.codex-desktop-mcp.*`), the logs folder, and the environment variables (`CODEX_DESKTOP_MCP_*`). Existing setups keep working: the old `CHATGPT_DESKTOP_MCP_*` variables are still read, and an existing `~/.config/chatgpt-desktop-mcp` folder, with its tokens and machines, is used until `~/.config/codex-desktop-mcp` exists. Tokens and URLs do not change. To switch over, install the new package, move the config folder if you like (`mv ~/.config/chatgpt-desktop-mcp ~/.config/codex-desktop-mcp`), run `codex-desktop-mcp service install`, which replaces the old LaunchAgents with the new ones, then `npm uninstall -g chatgpt-desktop-mcp`.
 
 **Upgrading from 0.4:** ChatGPT 26.1120 removed the IPC router that 0.4 used to hand chats to the app. 0.4 then created empty chats that showed the app's default model. 0.5 delivers through the chat queue instead. `send_message` accepts `whenBusy: "queue"` and can return `action: "queued"`. Steer and interrupt only work for background runs; changing the model of a chat loaded in the app is refused.
 
@@ -45,8 +47,8 @@ In daemon mode the server reads every chat's live state from the daemon, includi
 ## Install
 
 ```sh
-npm install -g https://github.com/kevinrss01/chatgpt-desktop-mcp/tarball/main
-chatgpt-desktop-mcp doctor
+npm install -g https://github.com/kevinrss01/codex-desktop-mcp/tarball/main
+codex-desktop-mcp doctor
 ```
 
 The compiled CLI is committed in `dist/`, so installing from GitHub needs no build step. To pin a release, replace `main` with a tag such as `v0.3.0`. From a clone: `npm install && npm link`.
@@ -55,13 +57,13 @@ The compiled CLI is committed in `dist/`, so installing from GitHub needs no bui
 
 ```sh
 # 1. Create a token. It is printed once; only its SHA-256 digest is stored.
-chatgpt-desktop-mcp token create --name my-agent --scope control
+codex-desktop-mcp token create --name my-agent --scope control
 
 # 2. Serve MCP on http://127.0.0.1:8723/mcp
-chatgpt-desktop-mcp serve
+codex-desktop-mcp serve
 
 # Or also publish it on a temporary public HTTPS URL
-chatgpt-desktop-mcp serve --tunnel
+codex-desktop-mcp serve --tunnel
 ```
 
 Every request needs `Authorization: Bearer <token>`. Tokens have one of two scopes:
@@ -71,20 +73,20 @@ Every request needs `Authorization: Bearer <token>`. Tokens have one of two scop
 | `read` | `list_machines`, `list_models`, `list_projects`, `list_chats`, `read_chat`, `get_chat_status`, `wait_for_chat`, `wait_for_chats`, `overview`, `get_usage`, `list_pending_requests` |
 | `control` | Everything in `read`, plus `create_chat`, `send_message`, `interrupt_chat`, `rename_chat`, `archive_chat`, `respond_to_request`, `switch_account` |
 
-Manage tokens with `chatgpt-desktop-mcp token list` and `chatgpt-desktop-mcp token revoke <id-or-name>`.
+Manage tokens with `codex-desktop-mcp token list` and `codex-desktop-mcp token revoke <id-or-name>`.
 
 ## Connect an agent
 
 **Claude Code**
 
 ```sh
-claude mcp add --transport http chatgpt-desktop https://YOUR-HOST/mcp --header "Authorization: Bearer $CDM_TOKEN"
+claude mcp add --transport http codex-desktop https://YOUR-HOST/mcp --header "Authorization: Bearer $CDM_TOKEN"
 ```
 
 **Codex CLI** (`~/.codex/config.toml`)
 
 ```toml
-[mcp_servers.chatgpt_desktop]
+[mcp_servers.codex_desktop]
 url = "https://YOUR-HOST/mcp"
 bearer_token_env_var = "CDM_TOKEN"
 ```
@@ -98,7 +100,7 @@ const response = await openai.responses.create({
   tools: [
     {
       type: 'mcp',
-      server_label: 'chatgpt_desktop',
+      server_label: 'codex_desktop',
       server_url: 'https://YOUR-HOST/mcp',
       headers: { Authorization: `Bearer ${process.env.CDM_TOKEN}` },
       require_approval: 'never',
@@ -110,7 +112,7 @@ const response = await openai.responses.create({
 **Local stdio clients** (no token; the client launches the server):
 
 ```json
-{ "mcpServers": { "chatgpt-desktop": { "command": "chatgpt-desktop-mcp", "args": ["stdio"] } } }
+{ "mcpServers": { "codex-desktop": { "command": "codex-desktop-mcp", "args": ["stdio"] } } }
 ```
 
 Add `"--read-only"` to the args for a monitoring-only setup. ChatGPT custom connectors require OAuth, which this server does not implement yet.
@@ -148,7 +150,7 @@ OpenCodex is a local proxy in front of Codex. It injects its address in `~/.code
 
 ```mermaid
 flowchart LR
-  Agent["Agent"] --> MCP["chatgpt-desktop-mcp"]
+  Agent["Agent"] --> MCP["codex-desktop-mcp"]
   MCP -->|"chats"| Engine["Codex engine"]
   Engine -->|"model requests"| OCX["OpenCodex proxy"]
   OCX --> A1["Anthropic account 1"]
@@ -169,7 +171,7 @@ flowchart LR
 
 How it works and what to expect:
 
-- **Detection.** The bridge looks for `ocx` in `/Applications/OpenCodex.app/Contents/MacOS/`, `~/.opencodex-desktop/bin/`, `/opt/homebrew/bin/`, `/usr/local/bin/`, and `~/.local/bin/`. Set `CHATGPT_DESKTOP_MCP_OPENCODEX=off` to ignore OpenCodex, or to the path of `ocx` if it lives elsewhere. Set it before `service install` so the background server uses it. When OpenCodex is missing, `get_usage` says so in its summary, `list_models` reports `via: "codex"`, and `switch_account` explains that there is nothing to switch.
+- **Detection.** The bridge looks for `ocx` in `/Applications/OpenCodex.app/Contents/MacOS/`, `~/.opencodex-desktop/bin/`, `/opt/homebrew/bin/`, `/usr/local/bin/`, and `~/.local/bin/`. Set `CODEX_DESKTOP_MCP_OPENCODEX=off` to ignore OpenCodex, or to the path of `ocx` if it lives elsewhere. Set it before `service install` so the background server uses it. When OpenCodex is missing, `get_usage` says so in its summary, `list_models` reports `via: "codex"`, and `switch_account` explains that there is nothing to switch.
 - **Matching chats to accounts.** OpenCodex logs each request with a hash of the Codex chat id and a tag of the account that served it. The bridge matches both, so it names the account without reading any email address. Accounts appear under the labels OpenCodex shows: an alias you set, or a masked email. `get_chat_status` also counts the chat's recent failed requests and fallbacks, and `recent.accounts` shows when OpenCodex moved it to another account. OpenCodex keeps only its most recent requests, so a chat that has been quiet for a long time may show no account.
 - **Freshness.** Quotas, rotation, and usage are cached for 30 seconds to 5 minutes, and request logs for 15 seconds, so dashboards stay cheap. Pass `refresh: true` to `get_usage` to ask the providers for fresh quotas.
 - **Several Macs.** Each Mac reports its own OpenCodex. Pass `machine` to `get_usage` or `switch_account` to read or change another Mac's accounts.
@@ -195,18 +197,18 @@ A control token lets the holder make Codex run commands on your Mac with the per
 | Your own tunnel or proxy | `service install --public-url https://your-url` | Tailscale Funnel, ngrok, Caddy, nginx, or anything that forwards HTTPS to `http://127.0.0.1:8723` |
 | This Mac only | `service install` | Nothing else; local clients use `http://127.0.0.1:8723/mcp` |
 
-Then create a token for each agent with `chatgpt-desktop-mcp token create --name <agent>` and check everything with `chatgpt-desktop-mcp service status`.
+Then create a token for each agent with `codex-desktop-mcp token create --name <agent>` and check everything with `codex-desktop-mcp service status`.
 
 ### Your own domain through Cloudflare
 
 ```sh
 brew install cloudflared
 cloudflared tunnel login        # pick the domain that will hold the hostname
-chatgpt-desktop-mcp service install --hostname mcp.yourdomain.com
-chatgpt-desktop-mcp token create --name my-agent
+codex-desktop-mcp service install --hostname mcp.yourdomain.com
+codex-desktop-mcp token create --name my-agent
 ```
 
-Agents connect to `https://mcp.yourdomain.com/mcp`. Install creates a named tunnel in your Cloudflare account (`chatgpt-desktop-mcp` unless you pass `--tunnel-name`), adds a DNS record for the hostname, and forwards only that hostname to the local server. It stops before touching DNS if the domain does not use Cloudflare nameservers, and it never replaces an existing record unless you pass `--overwrite-dns`.
+Agents connect to `https://mcp.yourdomain.com/mcp`. Install creates a named tunnel in your Cloudflare account (`codex-desktop-mcp` unless you pass `--tunnel-name`), adds a DNS record for the hostname, and forwards only that hostname to the local server. It stops before touching DNS if the domain does not use Cloudflare nameservers, and it never replaces an existing record unless you pass `--overwrite-dns`.
 
 The certificate from `cloudflared tunnel login` covers one domain. If you have several, log in again for the domain you want or set `TUNNEL_ORIGIN_CERT=/path/to/cert.pem` before running install.
 
@@ -216,19 +218,19 @@ Run your tunnel so it forwards to `http://127.0.0.1:8723`, then tell the service
 
 ```sh
 tailscale funnel --bg 8723
-chatgpt-desktop-mcp service install --public-url https://my-mac.your-tailnet.ts.net
+codex-desktop-mcp service install --public-url https://my-mac.your-tailnet.ts.net
 ```
 
 The service keeps the MCP server running and checks the public URL, so `service status` shows when it is down. Keeping the tunnel or proxy itself running is up to that tool.
 
 ### Options
 
-Install saves its settings in `~/.config/chatgpt-desktop-mcp/service.json`. Running `service install` again, for example after upgrading Node or this package, reuses them; any option you pass replaces the saved value.
+Install saves its settings in `~/.config/codex-desktop-mcp/service.json`. Running `service install` again, for example after upgrading Node or this package, reuses them; any option you pass replaces the saved value.
 
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--hostname <host>` | none | Publish on your domain through a named Cloudflare tunnel. |
-| `--tunnel-name <name>` | `chatgpt-desktop-mcp` | Cloudflare tunnel to create or reuse. |
+| `--tunnel-name <name>` | `codex-desktop-mcp` | Cloudflare tunnel to create or reuse. |
 | `--tunnel-credentials <file>` | none | Run a tunnel created on another Mac; see [A second Mac](#a-second-mac-without-a-cloudflare-login). |
 | `--overwrite-dns` | off | Replace an existing DNS record for the hostname. |
 | `--skip-zone-check` | off | Skip the check that the domain uses Cloudflare DNS. |
@@ -240,11 +242,11 @@ Install saves its settings in `~/.config/chatgpt-desktop-mcp/service.json`. Runn
 | `--sandbox`, `--approval-policy`, `--workspace-root`, `--codex-bin`, `--allow-origin` | your Codex settings | Passed to the background server, as with `serve`. |
 | `--reset` | | Ignore the saved settings and start from the defaults. |
 
-If you set `CHATGPT_DESKTOP_MCP_CONFIG_DIR`, `CODEX_HOME`, `CHATGPT_DESKTOP_MCP_CODEX_BIN`, `CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE`, or `CHATGPT_DESKTOP_MCP_OPENCODEX` when running install, the background agents use the same values. Each macOS user can run one service.
+If you set `CODEX_DESKTOP_MCP_CONFIG_DIR`, `CODEX_HOME`, `CODEX_DESKTOP_MCP_CODEX_BIN`, `CODEX_DESKTOP_MCP_NEW_CHAT_MACHINE`, or `CODEX_DESKTOP_MCP_OPENCODEX` when running install, the background agents use the same values. Each macOS user can run one service.
 
 ### What runs in the background
 
-LaunchAgents live in `~/Library/LaunchAgents` and write logs to `~/Library/Logs/chatgpt-desktop-mcp`:
+LaunchAgents live in `~/Library/LaunchAgents` and write logs to `~/Library/Logs/codex-desktop-mcp`:
 
 | Agent | What it does |
 | --- | --- |
@@ -279,13 +281,13 @@ Run the bridge on each Mac, then register the other Macs on the one your agents 
 
 ```sh
 # On the Mac mini: run the service and create a token for the endpoint that will reach it
-chatgpt-desktop-mcp service install --hostname mini-mcp.example.com
-chatgpt-desktop-mcp token create --name laptop-endpoint
+codex-desktop-mcp service install --hostname mini-mcp.example.com
+codex-desktop-mcp token create --name laptop-endpoint
 
 # On the Mac your agents connect to
-chatgpt-desktop-mcp machine name laptop
-chatgpt-desktop-mcp machine add mini --url https://mini-mcp.example.com/mcp   # paste the token at the prompt
-chatgpt-desktop-mcp machine list
+codex-desktop-mcp machine name laptop
+codex-desktop-mcp machine add mini --url https://mini-mcp.example.com/mcp   # paste the token at the prompt
+codex-desktop-mcp machine list
 ```
 
 ```text
@@ -304,9 +306,9 @@ Agents then pass `machine` to any tool:
 
 Results from a routed call include `machine`, so the agent knows where a chat lives. `list_machines` reports, for each Mac, whether it answers, whether the endpoint can control it or only read it, its version, whether its ChatGPT app is open for live control, and whether OpenCodex routes its Codex.
 
-Tools that take a `chatId` find the chat by themselves when `machine` is omitted: they go to the Mac where the chat was created or last seen, and otherwise try each reachable Mac in turn. Set `CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE` (for example `auto`) when installing the service to choose where `create_chat`, `list_projects`, and `list_models` go when `machine` is omitted. Both `effort` and `reasoningEffort` are accepted.
+Tools that take a `chatId` find the chat by themselves when `machine` is omitted: they go to the Mac where the chat was created or last seen, and otherwise try each reachable Mac in turn. Set `CODEX_DESKTOP_MCP_NEW_CHAT_MACHINE` (for example `auto`) when installing the service to choose where `create_chat`, `list_projects`, and `list_models` go when `machine` is omitted. Both `effort` and `reasoningEffort` are accepted.
 
-Machines are managed only from the command line, never through MCP. Tokens for other Macs are stored in `~/.config/chatgpt-desktop-mcp/machines.json` with owner-only permissions. A few ways to limit what the endpoint can do:
+Machines are managed only from the command line, never through MCP. Tokens for other Macs are stored in `~/.config/codex-desktop-mcp/machines.json` with owner-only permissions. A few ways to limit what the endpoint can do:
 
 - Give it a `read` token from the other Mac, or add the Mac with `--read-only`. Only read tools are forwarded to it.
 - Agents holding a `read` token on the endpoint can only read, on every Mac.
@@ -321,7 +323,7 @@ A tunnel can run on a Mac that is not logged in to Cloudflare. Create it on a Ma
 cloudflared tunnel create mini-mcp
 cloudflared tunnel route dns mini-mcp mini-mcp.example.com
 # copy ~/.cloudflared/<tunnel-id>.json to the other Mac, then on that Mac:
-chatgpt-desktop-mcp service install --hostname mini-mcp.example.com --tunnel-credentials ./<tunnel-id>.json
+codex-desktop-mcp service install --hostname mini-mcp.example.com --tunnel-credentials ./<tunnel-id>.json
 ```
 
 Install copies the file into the config folder, so you can delete the copy you transferred.

@@ -129,7 +129,7 @@ export class MachineStore {
     prefer(name) {
         const order = this.order();
         if (!order.includes(name))
-            throw new Error(`No machine named "${name}". Run: chatgpt-desktop-mcp machine list`);
+            throw new Error(`No machine named "${name}". Run: codex-desktop-mcp machine list`);
         const file = this.load();
         const updated = [name, ...order.filter((entry) => entry !== name)];
         this.save({ ...file, order: updated });
@@ -167,9 +167,9 @@ class RemoteMachine {
         if (this.connecting)
             return this.connecting;
         const transport = new StreamableHTTPClientTransport(new URL(this.record.url), {
-            requestInit: { headers: { Authorization: `Bearer ${this.record.token}`, 'user-agent': 'chatgpt-desktop-mcp-router' } },
+            requestInit: { headers: { Authorization: `Bearer ${this.record.token}`, 'user-agent': 'codex-desktop-mcp-router' } },
         });
-        const client = new Client({ name: 'chatgpt-desktop-mcp-router', version: this.clientVersion });
+        const client = new Client({ name: 'codex-desktop-mcp-router', version: this.clientVersion });
         this.connecting = client
             .connect(transport, { timeout: CONNECT_TIMEOUT_MS })
             .then(() => {

@@ -157,7 +157,7 @@ export class AppServerClient extends EventEmitter {
       result = await this.rawRequest(
         'initialize',
         {
-          clientInfo: { name: 'chatgpt_desktop_mcp', title: 'ChatGPT Desktop MCP', version: this.options.clientVersion },
+          clientInfo: { name: 'codex_desktop_mcp', title: 'Codex Desktop MCP', version: this.options.clientVersion },
           capabilities: { experimentalApi: true, optOutNotificationMethods: OPTED_OUT_NOTIFICATIONS },
         },
         30_000,

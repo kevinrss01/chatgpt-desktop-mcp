@@ -34,28 +34,28 @@ import {
 } from './service.js';
 import { createMcpServer } from './tools.js';
 import { startQuickTunnel } from './tunnel.js';
-import { errorMessage } from './util.js';
+import { envSetting, errorMessage } from './util.js';
 
-const HELP = `chatgpt-desktop-mcp ${packageVersion()}
+const HELP = `codex-desktop-mcp ${packageVersion()}
 Control Codex chats in the ChatGPT desktop app over MCP.
 
 Usage:
-  chatgpt-desktop-mcp serve [options]      Serve MCP over HTTP at /mcp (bearer token required)
-  chatgpt-desktop-mcp stdio [--read-only]  Serve MCP over stdio for a local client
-  chatgpt-desktop-mcp token create [--name <label>] [--scope control|read]
-  chatgpt-desktop-mcp token list
-  chatgpt-desktop-mcp token revoke <id-or-name>
-  chatgpt-desktop-mcp doctor               Check the app, engine, IPC, and tokens
-  chatgpt-desktop-mcp service install [options]  Keep the server (and a named tunnel) running with launchd
-  chatgpt-desktop-mcp service status       Show the background agents and health
-  chatgpt-desktop-mcp service check [--repair] [--quiet]
-  chatgpt-desktop-mcp service uninstall    Remove the LaunchAgents (keeps the Cloudflare tunnel and DNS record)
-  chatgpt-desktop-mcp machine list         Show the Macs this server can reach and whether they are available
-  chatgpt-desktop-mcp machine add <name> --url <url> [--read-only] [--replace]
+  codex-desktop-mcp serve [options]      Serve MCP over HTTP at /mcp (bearer token required)
+  codex-desktop-mcp stdio [--read-only]  Serve MCP over stdio for a local client
+  codex-desktop-mcp token create [--name <label>] [--scope control|read]
+  codex-desktop-mcp token list
+  codex-desktop-mcp token revoke <id-or-name>
+  codex-desktop-mcp doctor               Check the app, engine, IPC, and tokens
+  codex-desktop-mcp service install [options]  Keep the server (and a named tunnel) running with launchd
+  codex-desktop-mcp service status       Show the background agents and health
+  codex-desktop-mcp service check [--repair] [--quiet]
+  codex-desktop-mcp service uninstall    Remove the LaunchAgents (keeps the Cloudflare tunnel and DNS record)
+  codex-desktop-mcp machine list         Show the Macs this server can reach and whether they are available
+  codex-desktop-mcp machine add <name> --url <url> [--read-only] [--replace]
                                            Reach another Mac through this endpoint (asks for a token from that Mac)
-  chatgpt-desktop-mcp machine remove <name>
-  chatgpt-desktop-mcp machine name [<name>]  Show or set this Mac's name
-  chatgpt-desktop-mcp machine prefer <name>  Try this machine first for machine "auto"
+  codex-desktop-mcp machine remove <name>
+  codex-desktop-mcp machine name [<name>]  Show or set this Mac's name
+  codex-desktop-mcp machine prefer <name>  Try this machine first for machine "auto"
 
 Serve options:
   --host <address>          Listen address (default 127.0.0.1)
@@ -65,7 +65,7 @@ Serve options:
 
 Service install options (saved; running install again reuses them, and options you pass replace them):
   --hostname <host>         Publish on your own domain through a named Cloudflare tunnel, e.g. mcp.example.com
-  --tunnel-name <name>      Cloudflare tunnel to create or reuse (default chatgpt-desktop-mcp)
+  --tunnel-name <name>      Cloudflare tunnel to create or reuse (default codex-desktop-mcp)
   --tunnel-credentials <file>  Run a tunnel created on another Mac (its <tunnel-id>.json); no Cloudflare login needed here
   --overwrite-dns           Replace an existing DNS record for --hostname
   --skip-zone-check         Skip the check that the hostname's domain uses Cloudflare DNS
@@ -88,7 +88,7 @@ Shared options:
 
 OpenCodex (optional): when its ocx CLI is installed, the tools also report which provider account serves each chat,
 every account's quota, the rotation policy, and the spend, and switch_account picks the active account.
-Set CHATGPT_DESKTOP_MCP_OPENCODEX=off to turn this off, or to the path of ocx if it is not found.
+Set CODEX_DESKTOP_MCP_OPENCODEX=off to turn this off, or to the path of ocx if it is not found.
 `;
 
 const SANDBOX_MODES = ['read-only', 'workspace-write', 'danger-full-access'];
@@ -99,9 +99,9 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** Machine that create_chat, list_projects, and list_models use when the caller omits one (CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE, for example "auto"). */
+/** Machine that create_chat, list_projects, and list_models use when the caller omits one (CODEX_DESKTOP_MCP_NEW_CHAT_MACHINE, for example "auto"). */
 function newChatMachine(): string | undefined {
-  return process.env.CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE?.trim().toLowerCase() || undefined;
+  return envSetting('NEW_CHAT_MACHINE')?.toLowerCase() || undefined;
 }
 
 function parsePort(value: string): number {
@@ -194,7 +194,7 @@ async function serviceCommand(subcommand: string | undefined, args: ServiceArgs,
       for (const line of describeSettings(settings)) out(line);
       const cliFolder = protectedFolder(fileURLToPath(import.meta.url));
       if (cliFolder) {
-        out(`Warning: this copy of chatgpt-desktop-mcp is inside ${cliFolder}, which macOS guards from background processes.`);
+        out(`Warning: this copy of codex-desktop-mcp is inside ${cliFolder}, which macOS guards from background processes.`);
         out('         The server cannot start until node is allowed there. A global npm install avoids this.');
       }
       const chatFolder = protectedFolder(settings.serve.workspaceRoot ?? defaultWorkspaceRoot());
@@ -223,13 +223,13 @@ async function serviceCommand(subcommand: string | undefined, args: ServiceArgs,
         }
       }
       out(`Logs: ${logs}`);
-      if (tokens.list().length === 0) out('No access tokens yet. Create one for each agent with: chatgpt-desktop-mcp token create --name <agent>');
+      if (tokens.list().length === 0) out('No access tokens yet. Create one for each agent with: codex-desktop-mcp token create --name <agent>');
       if (!local || !remote) process.exitCode = 1;
       return;
     }
     case 'status': {
       const config = readServiceConfig();
-      if (!config) fail('The service is not installed. Run: chatgpt-desktop-mcp service install --hostname <host>');
+      if (!config) fail('The service is not installed. Run: codex-desktop-mcp service install --hostname <host>');
       for (const line of describeSettings(config)) out(line);
       for (const role of config.roles) {
         const state = agentState(role);
@@ -280,7 +280,7 @@ async function serviceCommand(subcommand: string | undefined, args: ServiceArgs,
       return;
     }
     default:
-      fail('Usage: chatgpt-desktop-mcp service install|status|check|uninstall');
+      fail('Usage: codex-desktop-mcp service install|status|check|uninstall');
   }
 }
 
@@ -362,7 +362,7 @@ async function machineCommand(subcommand: string | undefined, name: string | und
       case 'list': {
         if (store.list().length === 0) {
           out(`This Mac is "${store.localName()}". No other machines yet.`);
-          out('Add one with: chatgpt-desktop-mcp machine add <name> --url https://<host>/mcp');
+          out('Add one with: codex-desktop-mcp machine add <name> --url https://<host>/mcp');
           return;
         }
         printMachines(await router.statuses('control'), store);
@@ -370,11 +370,11 @@ async function machineCommand(subcommand: string | undefined, name: string | und
         return;
       }
       case 'add': {
-        if (!name || !args.url) fail('Usage: chatgpt-desktop-mcp machine add <name> --url https://<host>/mcp [--read-only] [--replace]');
+        if (!name || !args.url) fail('Usage: codex-desktop-mcp machine add <name> --url https://<host>/mcp [--read-only] [--replace]');
         validateMachineName(name);
         normalizeMachineUrl(args.url);
-        const token = await readSecret(`Token for ${name} (from "chatgpt-desktop-mcp token create" on that Mac): `);
-        if (!token) fail('No token given. Paste it at the prompt or pipe it in: pbpaste | chatgpt-desktop-mcp machine add ...');
+        const token = await readSecret(`Token for ${name} (from "codex-desktop-mcp token create" on that Mac): `);
+        if (!token) fail('No token given. Paste it at the prompt or pipe it in: pbpaste | codex-desktop-mcp machine add ...');
         const record = store.add({ name, url: args.url, token, readOnly: args['read-only'] }, args.replace);
         out(`Added ${record.name} (${record.url})${record.readOnly ? ', read-only' : ''}.`);
         const status = (await router.statuses('control')).find((entry) => entry.name === record.name);
@@ -383,9 +383,9 @@ async function machineCommand(subcommand: string | undefined, name: string | und
         return;
       }
       case 'remove': {
-        if (!name) fail('Usage: chatgpt-desktop-mcp machine remove <name>');
+        if (!name) fail('Usage: codex-desktop-mcp machine remove <name>');
         if (!store.remove(name)) fail(`No machine named "${name}".`);
-        out(`Removed ${name}. Revoke its token on that Mac with: chatgpt-desktop-mcp token revoke <name>`);
+        out(`Removed ${name}. Revoke its token on that Mac with: codex-desktop-mcp token revoke <name>`);
         return;
       }
       case 'name': {
@@ -398,12 +398,12 @@ async function machineCommand(subcommand: string | undefined, name: string | und
         return;
       }
       case 'prefer': {
-        if (!name) fail('Usage: chatgpt-desktop-mcp machine prefer <name>');
+        if (!name) fail('Usage: codex-desktop-mcp machine prefer <name>');
         out(`"auto" now tries: ${store.prefer(name.toLowerCase()).join(', ')}`);
         return;
       }
       default:
-        fail('Usage: chatgpt-desktop-mcp machine list|add|remove|name|prefer');
+        fail('Usage: codex-desktop-mcp machine list|add|remove|name|prefer');
     }
   } catch (error) {
     fail(errorMessage(error));
@@ -487,17 +487,17 @@ async function main(): Promise<void> {
       }
       if (subcommand === 'list') {
         const list = tokens.list();
-        if (list.length === 0) process.stdout.write('No tokens. Create one with: chatgpt-desktop-mcp token create\n');
+        if (list.length === 0) process.stdout.write('No tokens. Create one with: codex-desktop-mcp token create\n');
         for (const record of list) process.stdout.write(`${record.id}  ${record.scope.padEnd(7)}  ${record.name}  created ${record.createdAt}\n`);
         return;
       }
       if (subcommand === 'revoke') {
-        if (!argument) fail('Usage: chatgpt-desktop-mcp token revoke <id-or-name>');
+        if (!argument) fail('Usage: codex-desktop-mcp token revoke <id-or-name>');
         if (!tokens.revoke(argument)) fail(`No token matches ${argument}`);
         process.stdout.write(`Revoked ${argument}\n`);
         return;
       }
-      fail('Usage: chatgpt-desktop-mcp token create|list|revoke');
+      fail('Usage: codex-desktop-mcp token create|list|revoke');
       break;
     }
     case 'doctor': {
@@ -553,7 +553,7 @@ async function main(): Promise<void> {
           );
         } else {
           // Never print a new secret into a log file (launchd, nohup, CI). Tokens created later work without a restart.
-          log.warn('No access tokens yet, so every request will be rejected. Create one with: chatgpt-desktop-mcp token create');
+          log.warn('No access tokens yet, so every request will be rejected. Create one with: codex-desktop-mcp token create');
         }
       }
       const runtime = createRuntime(runtimeOptions);
@@ -601,7 +601,7 @@ async function main(): Promise<void> {
       return;
     }
     default:
-      fail(`Unknown command "${command}". Run chatgpt-desktop-mcp --help.`);
+      fail(`Unknown command "${command}". Run codex-desktop-mcp --help.`);
   }
 }
 

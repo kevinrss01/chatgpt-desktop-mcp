@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { codexHome } from './paths.js';
 import { formatOpenCodexAccounts, runCommand } from './usage.js';
-import { BridgeError, asArray, asString, errorMessage, isRecord } from './util.js';
+import { BridgeError, asArray, asString, envSetting, errorMessage, isRecord } from './util.js';
 /**
  * OpenCodex is an optional local proxy in front of Codex. It lets Codex use several
  * subscriptions (Anthropic, OpenAI and others), rotates between their accounts, and logs
@@ -19,10 +19,10 @@ const CLI_CANDIDATES = () => [
     join(homedir(), '.local', 'bin', 'ocx'),
 ];
 /**
- * The OpenCodex CLI on this Mac, or null. CHATGPT_DESKTOP_MCP_OPENCODEX may name the CLI
+ * The OpenCodex CLI on this Mac, or null. CODEX_DESKTOP_MCP_OPENCODEX may name the CLI
  * or turn the integration off with "off".
  */
-export function findOpenCodexCli(setting = process.env.CHATGPT_DESKTOP_MCP_OPENCODEX) {
+export function findOpenCodexCli(setting = envSetting('OPENCODEX')) {
     const value = setting?.trim();
     if (value && /^(off|false|0|no|none|disabled?)$/i.test(value))
         return null;

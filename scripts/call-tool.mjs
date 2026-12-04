@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Calls one tool on a running chatgpt-desktop-mcp server.
+// Calls one tool on a running codex-desktop-mcp server.
 // Usage: CDM_URL=http://127.0.0.1:8723/mcp CDM_TOKEN=cdm_... node scripts/call-tool.mjs <tool|--list> ['{"json":"args"}']
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const url = process.env.CDM_URL ?? 'http://127.0.0.1:8723/mcp';
 const token = process.env.CDM_TOKEN;
 if (!token) {
-  console.error('Set CDM_TOKEN to a token from: chatgpt-desktop-mcp token create');
+  console.error('Set CDM_TOKEN to a token from: codex-desktop-mcp token create');
   process.exit(1);
 }
 const [tool, rawArgs] = process.argv.slice(2);

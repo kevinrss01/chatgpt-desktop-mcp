@@ -658,7 +658,7 @@ export class DesktopBridge {
             throw new BridgeError(`Unknown model "${params.model}". Use list_models to see available models.`);
         const effort = validateEffort(model, params.effort);
         const speed = resolveSpeed(model, params.speed);
-        const start = { cwd, serviceName: 'chatgpt-desktop-mcp', ...(inApp ? { config: { thread_unload_delay_secs: 0 } } : {}) };
+        const start = { cwd, serviceName: 'codex-desktop-mcp', ...(inApp ? { config: { thread_unload_delay_secs: 0 } } : {}) };
         if (params.model && model)
             start.model = model.id;
         if (speed)
@@ -1703,7 +1703,7 @@ export class DesktopBridge {
             'applyPatchApproval',
         ];
         if (!supported.includes(request.method)) {
-            this.runner.respondError(request.id, -32601, `chatgpt-desktop-mcp does not handle ${request.method}`);
+            this.runner.respondError(request.id, -32601, `codex-desktop-mcp does not handle ${request.method}`);
             return;
         }
         const key = `req_${this.nextPendingKey++}`;

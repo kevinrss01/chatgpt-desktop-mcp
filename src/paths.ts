@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { envSetting } from './util.js';
 
 export const APP_BUNDLE_PATHS = ['/Applications/ChatGPT.app', '/Applications/Codex.app'];
 
@@ -27,7 +28,7 @@ export interface ResolvedBinary {
  */
 export function resolveCodexBinary(explicit?: string): ResolvedBinary {
   if (explicit) return { path: explicit, source: 'option' };
-  const fromEnv = process.env.CHATGPT_DESKTOP_MCP_CODEX_BIN?.trim();
+  const fromEnv = envSetting('CODEX_BIN');
   if (fromEnv) return { path: fromEnv, source: 'env' };
   for (const candidate of APP_CODEX_BINARIES) {
     if (existsSync(candidate)) return { path: candidate, source: 'desktop-app' };
@@ -54,10 +55,13 @@ export function globalStatePath(): string {
 }
 
 export function configDir(): string {
-  const explicit = process.env.CHATGPT_DESKTOP_MCP_CONFIG_DIR?.trim();
+  const explicit = envSetting('CONFIG_DIR');
   if (explicit) return explicit;
   const base = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
-  return join(base, 'chatgpt-desktop-mcp');
+  const current = join(base, 'codex-desktop-mcp');
+  // Installs from before the rename keep their tokens and machines in the old folder.
+  const legacy = join(base, 'chatgpt-desktop-mcp');
+  return existsSync(current) || !existsSync(legacy) ? current : legacy;
 }
 
 export function defaultWorkspaceRoot(): string {

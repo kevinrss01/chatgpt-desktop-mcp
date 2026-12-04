@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_BUNDLE_PATHS, configDir } from './paths.js';
-import { errorMessage, isRecord } from './util.js';
+import { envSetting, errorMessage, isRecord } from './util.js';
 
 /**
  * Keeps the MCP server reachable with macOS LaunchAgents: the server and an
@@ -13,13 +13,15 @@ import { errorMessage, isRecord } from './util.js';
  * whichever stops answering, and everything starts again at login.
  */
 
-export const LABEL_PREFIX = 'com.chatgpt-desktop-mcp';
+export const LABEL_PREFIX = 'com.codex-desktop-mcp';
+/** LaunchAgents of installs from before the rename; install replaces them. */
+const LEGACY_LABEL_PREFIX = 'com.chatgpt-desktop-mcp';
 export const ROLES = ['server', 'tunnel', 'watchdog', 'keepawake', 'openapp'] as const;
 export type Role = (typeof ROLES)[number];
 export const KEEP_AWAKE_MODES = ['ac', 'always', 'off'] as const;
 export type KeepAwake = (typeof KEEP_AWAKE_MODES)[number];
 export const DEFAULT_PORT = 8723;
-export const DEFAULT_TUNNEL_NAME = 'chatgpt-desktop-mcp';
+export const DEFAULT_TUNNEL_NAME = 'codex-desktop-mcp';
 
 /** Options passed to `serve` in the background server. */
 export interface ServeSettings {
@@ -98,7 +100,7 @@ export function label(role: Role): string {
 }
 
 export function logDirectory(): string {
-  return join(homedir(), 'Library', 'Logs', 'chatgpt-desktop-mcp');
+  return join(homedir(), 'Library', 'Logs', 'codex-desktop-mcp');
 }
 
 function launchAgentPath(role: Role): string {
@@ -340,6 +342,16 @@ function unloadAgent(role: Role): void {
   if (existsSync(path)) unlinkSync(path);
 }
 
+/** Removes the agents a chatgpt-desktop-mcp install left, so they do not compete for the port. */
+function unloadLegacyAgents(): void {
+  for (const role of ROLES) {
+    const legacy = `${LEGACY_LABEL_PREFIX}.${role}`;
+    launchctl(['bootout', `gui/${uid()}/${legacy}`]);
+    const path = join(homedir(), 'Library', 'LaunchAgents', `${legacy}.plist`);
+    if (existsSync(path)) unlinkSync(path);
+  }
+}
+
 function parseServeSettings(value: unknown): ServeSettings {
   if (!isRecord(value)) return {};
   return cleanServeSettings({
@@ -498,10 +510,13 @@ export function importTunnelCredentials(file: string): { tunnelId: string; path:
 /** Environment for the agents, so they use the same config folder and Codex home as the install command. */
 function agentEnvironment(node: string): Record<string, string> {
   const path = [dirname(node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-  const env: Record<string, string> = { PATH: [...new Set(path)].join(':'), CHATGPT_DESKTOP_MCP_CONFIG_DIR: configDir() };
-  for (const key of ['CODEX_HOME', 'CHATGPT_DESKTOP_MCP_CODEX_BIN', 'CHATGPT_DESKTOP_MCP_LOG', 'CHATGPT_DESKTOP_MCP_NEW_CHAT_MACHINE', 'CHATGPT_DESKTOP_MCP_OPENCODEX']) {
-    const value = process.env[key]?.trim();
-    if (value) env[key] = value;
+  const env: Record<string, string> = { PATH: [...new Set(path)].join(':'), CODEX_DESKTOP_MCP_CONFIG_DIR: configDir() };
+  const codexHome = process.env.CODEX_HOME?.trim();
+  if (codexHome) env.CODEX_HOME = codexHome;
+  // Settings from either name are written under the current one.
+  for (const name of ['CODEX_BIN', 'LOG', 'NEW_CHAT_MACHINE', 'OPENCODEX'] as const) {
+    const value = envSetting(name);
+    if (value) env[`CODEX_DESKTOP_MCP_${name}`] = value;
   }
   return env;
 }
@@ -586,12 +601,14 @@ export async function installService(requested: ServiceSettings, options: Instal
   }
   const config: ServiceConfig = { version: 1, ...settings, tunnelId, node: resolvedNode, roles: [...specs.keys()] };
   writeFileSync(serviceConfigPath(), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  unloadLegacyAgents();
   for (const role of ROLES) if (!specs.has(role)) unloadAgent(role);
   for (const [role, spec] of specs) loadAgent(role, spec);
   return { config, agents: [...specs.values()].map((spec) => spec.label) };
 }
 
 export function uninstallService(): Role[] {
+  unloadLegacyAgents();
   for (const role of ROLES) unloadAgent(role);
   for (const file of [serviceConfigPath(), watchdogStatePath(), folderAccessPath()]) if (existsSync(file)) unlinkSync(file);
   return [...ROLES];
@@ -599,7 +616,7 @@ export function uninstallService(): Role[] {
 
 export async function probeHealth(url: string, timeoutMs: number): Promise<boolean> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'chatgpt-desktop-mcp-watchdog' } });
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'codex-desktop-mcp-watchdog' } });
     return response.ok;
   } catch {
     return false;
@@ -642,7 +659,7 @@ export interface CheckResult {
  */
 export async function checkService(repair: boolean): Promise<CheckResult> {
   const config = readServiceConfig();
-  if (!config) throw new Error('The service is not installed. Run: chatgpt-desktop-mcp service install');
+  if (!config) throw new Error('The service is not installed. Run: codex-desktop-mcp service install');
   const actions: string[] = [];
   const domain = `gui/${uid()}`;
   const local = await probeHealth(`http://127.0.0.1:${config.port}/healthz`, 5_000);

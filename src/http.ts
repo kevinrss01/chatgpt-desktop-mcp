@@ -129,7 +129,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Runni
       recent.push(now);
       failures.set(key, recent);
       if (failures.size > 10_000) failures.clear();
-      sendJson(res, 401, { error: 'Missing or invalid bearer token' }, { 'www-authenticate': 'Bearer realm="chatgpt-desktop-mcp"' });
+      sendJson(res, 401, { error: 'Missing or invalid bearer token' }, { 'www-authenticate': 'Bearer realm="codex-desktop-mcp"' });
       return;
     }
 

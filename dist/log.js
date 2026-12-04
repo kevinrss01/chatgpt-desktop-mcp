@@ -1,6 +1,7 @@
+import { envSetting } from './util.js';
 const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
 function initialLevel() {
-    const fromEnv = process.env.CHATGPT_DESKTOP_MCP_LOG?.trim();
+    const fromEnv = envSetting('LOG');
     return fromEnv && fromEnv in LEVELS ? fromEnv : 'info';
 }
 let currentLevel = initialLevel();
@@ -12,7 +13,7 @@ function write(level, message, fields) {
         return;
     const suffix = fields && Object.keys(fields).length > 0 ? ` ${JSON.stringify(fields)}` : '';
     // stdout is reserved for MCP traffic in stdio mode, so all logs go to stderr.
-    process.stderr.write(`[chatgpt-desktop-mcp] ${level}: ${message}${suffix}\n`);
+    process.stderr.write(`[codex-desktop-mcp] ${level}: ${message}${suffix}\n`);
 }
 export const log = {
     error: (message, fields) => write('error', message, fields),

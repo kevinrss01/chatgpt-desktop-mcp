@@ -7,7 +7,7 @@ import { log } from './log.js';
 import { describeMachineError, type MachineRouter, type Target } from './machines.js';
 import { BridgeError, errorMessage, isRecord } from './util.js';
 
-export const SERVER_NAME = 'chatgpt-desktop-mcp';
+export const SERVER_NAME = 'codex-desktop-mcp';
 
 const INSTRUCTIONS = `Controls Codex chats in the ChatGPT desktop app on the user's Mac.
 New chats and messages run in the desktop app by default: the message goes into the chat's queue and the app sends it, so the user sees it live and can type in the chat. If the chat is busy, the message waits in the queue (action "queued") and must not be sent again. Set execution to "background" explicitly for headless runs, which lock the chat until the run finishes.

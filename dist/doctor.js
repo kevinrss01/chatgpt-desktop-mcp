@@ -76,7 +76,7 @@ export async function runDoctor(version, codexBinary) {
     checks.push({
         name: 'Access tokens',
         ok: tokens.length > 0,
-        detail: tokens.length > 0 ? `${tokens.length} token(s) in ${configDir()}` : 'none yet; run: chatgpt-desktop-mcp token create',
+        detail: tokens.length > 0 ? `${tokens.length} token(s) in ${configDir()}` : 'none yet; run: codex-desktop-mcp token create',
     });
     checks.push({
         name: 'cloudflared (optional)',
@@ -91,11 +91,11 @@ export async function runDoctor(version, codexBinary) {
             ok: missing.length === 0,
             detail: missing.length === 0
                 ? `${service.roles.length} LaunchAgents loaded${service.hostname ? `, public URL https://${service.hostname}/mcp` : ''}`
-                : `not loaded: ${missing.join(', ')}; run: chatgpt-desktop-mcp service install`,
+                : `not loaded: ${missing.join(', ')}; run: codex-desktop-mcp service install`,
         });
     }
     else {
-        checks.push({ name: 'Background service (optional)', ok: false, detail: 'not installed; run: chatgpt-desktop-mcp service install --hostname <host>' });
+        checks.push({ name: 'Background service (optional)', ok: false, detail: 'not installed; run: codex-desktop-mcp service install --hostname <host>' });
     }
     for (const check of checks)
         process.stdout.write(`${check.ok ? 'ok  ' : 'FAIL'} ${check.name}: ${check.detail}\n`);

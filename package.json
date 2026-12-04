@@ -1,10 +1,10 @@
 {
-  "name": "chatgpt-desktop-mcp",
-  "version": "0.8.2",
+  "name": "codex-desktop-mcp",
+  "version": "0.9.0",
   "description": "MCP server that lets other agents list, read, start, and steer Codex chats in the ChatGPT desktop app on macOS, with optional OpenCodex multi-account visibility.",
   "type": "module",
   "bin": {
-    "chatgpt-desktop-mcp": "dist/cli.js"
+    "codex-desktop-mcp": "dist/cli.js"
   },
   "files": [
     "dist",
@@ -32,12 +32,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kevinrss01/chatgpt-desktop-mcp.git"
+    "url": "git+https://github.com/kevinrss01/codex-desktop-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/kevinrss01/chatgpt-desktop-mcp/issues"
+    "url": "https://github.com/kevinrss01/codex-desktop-mcp/issues"
   },
-  "homepage": "https://github.com/kevinrss01/chatgpt-desktop-mcp#readme",
+  "homepage": "https://github.com/kevinrss01/codex-desktop-mcp#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ws": "^8.23.1",
