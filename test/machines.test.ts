@@ -22,6 +22,7 @@ function fakeBridge(label: string): DesktopBridge {
       return { chatId, running: false };
     },
     createChat: async (params: { prompt?: string }) => ({ chatId: `${label}-new`, turnId: null, turnStarted: Boolean(params.prompt), deliveredVia: 'app', prompt: params.prompt }),
+    overview: async () => ({ summary: { working: 1 }, agents: [{ chatId: `${label}-chat`, state: 'working', updatedAt: '2026-10-31T10:00:00.000Z' }] }),
     // The first wait times out so the hub has to wait again.
     waitForChat: async (chatId: string) => ({ chatId, running: waits === 0, timedOut: waits++ === 0 }),
   } as unknown as DesktopBridge;
@@ -35,14 +36,14 @@ interface Node {
   readToken: string;
 }
 
-async function startNode(label: string): Promise<Node> {
+async function startNode(label: string, newChatMachine?: string): Promise<Node> {
   const dir = mkdtempSync(join(tmpdir(), `cdm-machines-${label}-`));
   const tokens = new TokenStore(dir);
   const store = new MachineStore(dir);
   store.setLocalName(label);
   const router = new MachineRouter(store, { version: '0.0.0-test', liveAppControl: () => label === 'laptop' });
   const bridge = fakeBridge(label);
-  const server = await startHttpServer({ host: '127.0.0.1', port: 0, tokens, createServer: (scope) => createMcpServer(bridge, scope, '0.0.0-test', router) });
+  const server = await startHttpServer({ host: '127.0.0.1', port: 0, tokens, createServer: (scope) => createMcpServer(bridge, scope, '0.0.0-test', router, newChatMachine) });
   return { server, store, router, controlToken: tokens.create('agent', 'control').token, readToken: tokens.create('reader', 'read').token };
 }
 
@@ -143,6 +144,32 @@ describe('machine routing', () => {
 });
 
 describe('machine names and URLs', () => {
+  it('runs a forwarded call on the Mac that receives it, even when each Mac defaults to the other', async () => {
+    // Two replicas registered on each other, both preferring voi1 for new chats, like one hostname served by two Macs.
+    const voi1 = await startNode('voi1', 'auto');
+    const macbook = await startNode('macbook', 'auto');
+    voi1.store.add({ name: 'macbook', url: macbook.server.url, token: macbook.controlToken, readOnly: false });
+    macbook.store.add({ name: 'voi1', url: voi1.server.url, token: voi1.controlToken, readOnly: false });
+    macbook.store.prefer('voi1');
+    try {
+      const client = new Client({ name: 'test', version: '0.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(voi1.server.url), { requestInit: { headers: { Authorization: `Bearer ${voi1.controlToken}` } } }));
+      expect((await call(client, 'create_chat', { machine: 'macbook', prompt: 'hi' })).value).toMatchObject({ machine: 'macbook', chatId: 'macbook-new' });
+      const { value } = await call(client, 'overview');
+      expect(value.agents.map((agent: { chatId: string; machine: string }) => [agent.machine, agent.chatId])).toEqual([
+        ['voi1', 'voi1-chat'],
+        ['macbook', 'macbook-chat'],
+      ]);
+      expect(value.summary).toMatchObject({ working: 2 });
+      await client.close();
+    } finally {
+      voi1.router.close();
+      macbook.router.close();
+      await voi1.server.close();
+      await macbook.server.close();
+    }
+  });
+
   it('validates names and normalizes endpoints', () => {
     expect(validateMachineName(' Mac-Mini ')).toBe('mac-mini');
     expect(() => validateMachineName('auto')).toThrow(/reserved/);

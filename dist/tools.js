@@ -45,6 +45,11 @@ function remoteValue(result, machine) {
     }
 }
 const REMOTE_WAIT_CHUNK_SECONDS = 60;
+/**
+ * A forwarded call names no machine, so the receiving Mac would apply its own default,
+ * which may be "auto" or "all" and send the call on again. "local" runs it right there.
+ */
+const HERE = { machine: 'local' };
 /** Errors that mean a chat id does not exist on the machine that was asked. */
 const MISSING_CHAT = /not loaded|not found|no rollout|unknown (thread|chat)/i;
 /** Which machine each recently used chat lives on, so follow-ups without machine reach it directly. */
@@ -64,7 +69,7 @@ async function waitRemote(target, chatId, seconds) {
     const deadline = Date.now() + seconds * 1000;
     for (;;) {
         const chunk = Math.max(1, Math.min(REMOTE_WAIT_CHUNK_SECONDS, Math.ceil((deadline - Date.now()) / 1000)));
-        const value = remoteValue(await target.remote.callTool('wait_for_chat', { chatId, timeoutSeconds: chunk }, (chunk + 60) * 1000), target.name);
+        const value = remoteValue(await target.remote.callTool('wait_for_chat', { chatId, timeoutSeconds: chunk, ...HERE }, (chunk + 60) * 1000), target.name);
         if (!isRecord(value) || value.timedOut !== true || Date.now() >= deadline)
             return value;
     }
@@ -79,21 +84,21 @@ async function forward(name, target, args, readOnly) {
         const deadline = Date.now() + (typeof args.timeoutSeconds === 'number' ? args.timeoutSeconds : 60) * 1000;
         for (;;) {
             const chunk = Math.max(1, Math.min(REMOTE_WAIT_CHUNK_SECONDS, Math.ceil((deadline - Date.now()) / 1000)));
-            const value = remoteValue(await target.remote.callTool(name, { ...args, timeoutSeconds: chunk }, (chunk + 60) * 1000, readOnly), target.name);
+            const value = remoteValue(await target.remote.callTool(name, { ...args, timeoutSeconds: chunk, ...HERE }, (chunk + 60) * 1000, readOnly), target.name);
             if (!isRecord(value) || value.timedOut !== true || Date.now() >= deadline)
                 return value;
         }
     }
     if ((name === 'create_chat' || name === 'send_message') && args.wait === true) {
         const { wait: _wait, waitSeconds, ...rest } = args;
-        const sent = remoteValue(await target.remote.callTool(name, rest), target.name);
+        const sent = remoteValue(await target.remote.callTool(name, { ...rest, ...HERE }), target.name);
         const chatId = name === 'send_message' ? String(args.chatId) : isRecord(sent) && typeof sent.chatId === 'string' ? sent.chatId : null;
         const started = name === 'send_message' || (isRecord(sent) && (sent.turnStarted === true || typeof sent.turnId === 'string'));
         if (!chatId || !started || !isRecord(sent))
             return sent;
         return { ...sent, result: await waitRemote(target, chatId, typeof waitSeconds === 'number' ? waitSeconds : 60) };
     }
-    return remoteValue(await target.remote.callTool(name, args, undefined, readOnly), target.name);
+    return remoteValue(await target.remote.callTool(name, { ...args, ...HERE }, undefined, readOnly), target.name);
 }
 const chatId = z.string().min(1).describe('Chat id from list_chats or create_chat.');
 const executionFor = (daemon) => z
@@ -134,7 +139,7 @@ export function createMcpServer(bridge, scope, version, router, newChatMachine) 
         const targets = router?.targets() ?? [];
         const results = await Promise.all(targets.map(async (target) => {
             try {
-                const value = target.kind === 'local' ? await handler(args) : remoteValue(await target.remote.callTool(name, args, 30_000), target.name);
+                const value = target.kind === 'local' ? await handler(args) : remoteValue(await target.remote.callTool(name, { ...args, ...HERE }, 30_000), target.name);
                 return { machine: target.name, ok: true, value };
             }
             catch (error) {

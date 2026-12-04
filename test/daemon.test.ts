@@ -240,7 +240,7 @@ describe('daemon mode', () => {
     const usage = await bridge.getUsage({});
     expect(usage.summary).toEqual([
       expect.stringMatching(/^Codex pro: weekly 14% \(resets in (59m|1h 0m)\); 226 credits left\.$/),
-      expect.stringMatching(/^anthropic Copyfy \(max_5x, active\): 5h 69% .*weekly 39% .*weekly Fable 7%/),
+      expect.stringMatching(/^anthropic Copyfy \(max_5x, active\): 5h 69% .*weekly 39%.*weekly Fable 7%/),
     ]);
     expect(JSON.stringify(usage)).not.toContain('hidden@example.com');
   });

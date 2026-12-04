@@ -207,7 +207,11 @@ function duration(minutes: number | null): string {
 }
 
 function describeWindows(windows: UsageWindow[]): string {
-  return windows.map((window) => `${window.window} ${window.usedPercent}% (resets in ${duration(window.resetsInMinutes)})`).join(', ') || 'no usage reported';
+  return (
+    windows
+      .map((window) => `${window.window} ${window.usedPercent}%${window.resetsInMinutes === null ? '' : ` (resets in ${duration(window.resetsInMinutes)})`}`)
+      .join(', ') || 'no usage reported'
+  );
 }
 
 /** One line per account, for agents that only need the gist. */
