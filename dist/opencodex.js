@@ -242,6 +242,7 @@ export class OpenCodex {
         const { provider, account } = this.labelFor(latest, accounts);
         const perAccount = {};
         let failed = 0;
+        let cancelled = 0;
         let failovers = 0;
         let tokens = 0;
         let spent = 0;
@@ -249,7 +250,10 @@ export class OpenCodex {
         for (const row of sorted) {
             const label = this.labelFor(row, accounts).account ?? 'unknown';
             perAccount[label] = (perAccount[label] ?? 0) + 1;
-            if ((num(row.status) ?? 200) >= 400)
+            const status = num(row.status) ?? 200;
+            if (status === 499)
+                cancelled += 1;
+            else if (status >= 400)
                 failed += 1;
             if (asArray(row.attempts).length > 1)
                 failovers += 1;
@@ -272,6 +276,7 @@ export class OpenCodex {
             recent: {
                 requests: sorted.length,
                 failed,
+                cancelled,
                 failovers,
                 totalTokens: tokens,
                 estimatedCostUsd: priced ? Math.round(spent * 100) / 100 : null,

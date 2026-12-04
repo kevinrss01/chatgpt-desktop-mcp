@@ -53,8 +53,8 @@ describe('OpenCodex accounts and routing', () => {
       effort: 'xhigh',
       lastRequestAt: new Date(3_000).toISOString(),
       lastStatus: 200,
-      requestsLogged: 3,
-      recent: { requests: 3, failed: 1, failovers: 1, totalTokens: 3000, estimatedCostUsd: 0.75, accounts: { Copyfy: 2, 's***e@example.com': 1 } },
+      requestsLogged: 4,
+      recent: { requests: 4, failed: 1, cancelled: 1, failovers: 1, totalTokens: 4000, estimatedCostUsd: 0.75, accounts: { Copyfy: 3, 's***e@example.com': 1 } },
     });
     await expect(openCodex.chatRouting('quiet-chat')).resolves.toBeNull();
     const recent = await openCodex.recentRouting(['chat-1', 'busy-chat', 'quiet-chat']);

@@ -66,6 +66,7 @@ export function fakeOpenCodex(options: { routed?: boolean; running?: boolean; re
     logRow('chat-1', COPYFY, 'anthropic', 0.5, 3_000),
     logRow('chat-1', PERSONAL, 'anthropic', 0.25, 2_000, { attempts: [{ ordinal: 1 }, { ordinal: 2 }] }),
     logRow('chat-1', COPYFY, 'anthropic', 0, 1_000, { status: 529 }),
+    logRow('chat-1', COPYFY, 'anthropic', 0, 500, { status: 499 }),
     logRow('busy-chat', null, 'openai', 0.1, 2_500, { model: 'gpt-test', resolvedModel: 'gpt-test' }),
   ];
   const run = vi.fn(async (_command: string, args: string[]): Promise<string> => {
